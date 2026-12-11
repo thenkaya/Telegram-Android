@@ -32,8 +32,8 @@ jobs:
             echo "::error::porgram.patch is missing from the repository root."
             exit 1
           fi
-          git apply --check porgram.patch
-          git apply --verbose porgram.patch
+          patch --dry-run -p1 --batch < porgram.patch
+          patch -p1 --batch < porgram.patch
 
       - name: Set up Java
         uses: actions/setup-java@v4

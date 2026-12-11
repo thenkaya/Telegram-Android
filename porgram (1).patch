@@ -1,0 +1,834 @@
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java	2026-12-11 09:44:17.651847208 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java	2026-12-11 09:44:17.653097988 +0000
+@@ -8640,6 +8640,102 @@
+         });
+     }
+ 
++    /**
++     * PorGram: messages deleted on the server are kept. Channel messages are marked at once,
++     * private/group ones are found in the local database first. Whatever can't be kept
++     * (bots, messages that were never stored) is deleted as usual.
++     */
++    private LongSparseArray<ArrayList<Integer>> porgramKeepDeleted(LongSparseArray<ArrayList<Integer>> src) {
++        final int account = currentAccount;
++        final int now = getConnectionsManager().getCurrentTime();
++        final PorGramMessagesStore store = PorGramMessagesStore.get();
++        ArrayList<Integer> privateIds = null;
++        for (int a = 0, size = src.size(); a < size; a++) {
++            long key = src.keyAt(a);
++            ArrayList<Integer> ids = src.valueAt(a);
++            if (ids == null) {
++                continue;
++            }
++            if (key == 0) {
++                privateIds = new ArrayList<>(ids);
++            } else {
++                for (int b = 0; b < ids.size(); b++) {
++                    store.markDeleted(account, key, ids.get(b), now);
++                }
++            }
++        }
++        final ArrayList<Integer> lookup = privateIds;
++        getMessagesStorage().getStorageQueue().postRunnable(() -> {
++            final ArrayList<Integer> toDelete = new ArrayList<>();
++            if (lookup != null) {
++                java.util.HashSet<Integer> found = new java.util.HashSet<>();
++                try {
++                    org.telegram.SQLite.SQLiteCursor cursor = getMessagesStorage().getDatabase().queryFinalized("SELECT mid, uid FROM messages_v2 WHERE mid IN (" + android.text.TextUtils.join(",", lookup) + ") AND is_channel = 0");
++                    while (cursor.next()) {
++                        int mid = cursor.intValue(0);
++                        long uid = cursor.longValue(1);
++                        TLRPC.User user = uid > 0 ? getUser(uid) : null;
++                        if (user != null && user.bot) {
++                            continue;
++                        }
++                        found.add(mid);
++                        store.markDeleted(account, uid, mid, now);
++                    }
++                    cursor.dispose();
++                } catch (Exception e) {
++                    FileLog.e(e);
++                }
++                for (int a = 0; a < lookup.size(); a++) {
++                    if (!found.contains(lookup.get(a))) {
++                        toDelete.add(lookup.get(a));
++                    }
++                }
++            }
++            if (!toDelete.isEmpty()) {
++                ArrayList<Long> dialogIds = getMessagesStorage().markMessagesAsDeleted(0, toDelete, false, true, 0, 0);
++                getMessagesStorage().updateDialogsWithDeletedMessages(0, 0, toDelete, dialogIds);
++            }
++            AndroidUtilities.runOnUIThread(() -> {
++                if (!toDelete.isEmpty()) {
++                    getNotificationCenter().postNotificationName(NotificationCenter.messagesDeleted, toDelete, 0L, false);
++                }
++                getNotificationCenter().postNotificationName(NotificationCenter.porgramMessagesChanged);
++            });
++        });
++        return null;
++    }
++
++    /** PorGram: remembers the text a message had before the edit. */
++    private void porgramSaveEditHistory(final TLRPC.Message newMessage) {
++        final int account = currentAccount;
++        final long dialogId = newMessage.dialog_id;
++        final int mid = newMessage.id;
++        final String newText = newMessage.message == null ? "" : newMessage.message;
++        final int editDate = newMessage.edit_date;
++        getMessagesStorage().getStorageQueue().postRunnable(() -> {
++            try {
++                org.telegram.SQLite.SQLiteCursor cursor = getMessagesStorage().getDatabase().queryFinalized(String.format(Locale.US, "SELECT data FROM messages_v2 WHERE mid = %d AND uid = %d", mid, dialogId));
++                if (cursor.next()) {
++                    org.telegram.tgnet.NativeByteBuffer data = cursor.byteBufferValue(0);
++                    if (data != null) {
++                        TLRPC.Message old = TLRPC.Message.TLdeserialize(data, data.readInt32(false), false);
++                        data.reuse();
++                        if (old != null) {
++                            String oldText = old.message == null ? "" : old.message;
++                            if (oldText.length() > 0 && !oldText.equals(newText)) {
++                                PorGramMessagesStore.get().addEdit(account, dialogId, mid, editDate, oldText);
++                            }
++                        }
++                    }
++                }
++                cursor.dispose();
++            } catch (Exception e) {
++                FileLog.e(e);
++            }
++            AndroidUtilities.runOnUIThread(() -> getNotificationCenter().postNotificationName(NotificationCenter.porgramMessagesChanged));
++        });
++    }
++
+     public void updateTimerProc() {
+         long currentTime = System.currentTimeMillis();
+ 
+@@ -8648,7 +8744,9 @@
+         SimBindController.getInstance(currentAccount).onTimerTick();
+ 
+         if (getUserConfig().isClientActivated()) {
+-            if (!ignoreSetOnline && getConnectionsManager().getPauseTime() == 0 && ApplicationLoader.isScreenOn && !ApplicationLoader.mainInterfacePausedStageQueue) {
++            if (PorGramConfig.noOnline()) {
++                // PorGram ghost mode: the online/offline status is never sent
++            } else if (!ignoreSetOnline && getConnectionsManager().getPauseTime() == 0 && ApplicationLoader.isScreenOn && !ApplicationLoader.mainInterfacePausedStageQueue) {
+                 if (ApplicationLoader.mainInterfacePausedStageQueueTime != 0 && Math.abs(ApplicationLoader.mainInterfacePausedStageQueueTime - System.currentTimeMillis()) > 1000) {
+                     if (statusSettingState != 1 && (lastStatusUpdateTime == 0 || Math.abs(System.currentTimeMillis() - lastStatusUpdateTime) >= 55000 || offlineSent)) {
+                         statusSettingState = 1;
+@@ -9519,6 +9617,9 @@
+     }
+ 
+     public boolean sendTyping(long dialogId, long threadMsgId, int action, String emojicon, int classGuid) {
++        if (PorGramConfig.noTyping()) {
++            return false;
++        }
+         if (action < 0 || action >= sendingTypings.length || dialogId == 0) {
+             return false;
+         }
+@@ -12575,7 +12676,7 @@
+         getNotificationCenter().postNotificationName(NotificationCenter.messagesReadContent, dialogId, arrayList);
+         if (messageObject.getId() < 0) {
+             markMessageAsRead(messageObject.getDialogId(), messageObject.messageOwner.random_id, Integer.MIN_VALUE);
+-        } else {
++        } else if (!PorGramConfig.noRead()) {
+             if (messageObject.messageOwner.peer_id.channel_id != 0) {
+                 TLRPC.TL_channels_readMessageContents req = new TLRPC.TL_channels_readMessageContents();
+                 req.channel = getInputChannel(messageObject.messageOwner.peer_id.channel_id);
+@@ -12601,6 +12702,9 @@
+ 
+     public void markMentionMessageAsRead(int mid, long channelId, long did) {
+         getMessagesStorage().markMentionMessageAsRead(-channelId, mid, did);
++        if (PorGramConfig.noRead()) {
++            return;
++        }
+         if (channelId != 0) {
+             TLRPC.TL_channels_readMessageContents req = new TLRPC.TL_channels_readMessageContents();
+             req.channel = getInputChannel(channelId);
+@@ -12725,6 +12829,10 @@
+     }
+ 
+     private void completeReadTask(ReadTask task) {
++        if (PorGramConfig.noRead()) {
++            // PorGram ghost mode: the server is not told that the history was read
++            return;
++        }
+         if (task.replyId != 0 && task.monoForumPeerId == 0) {
+             TLRPC.TL_messages_readDiscussion req = new TLRPC.TL_messages_readDiscussion();
+             req.msg_id = (int) task.replyId;
+@@ -17718,6 +17826,9 @@
+                 }
+ 
+                 ImageLoader.saveMessageThumbs(message);
++                if (PorGramConfig.saveEdits()) {
++                    porgramSaveEditHistory(message);
++                }
+                 AndroidUtilities.runOnUIThread(() -> {
+                     getSendMessagesHelper().onMessageEdited(message);
+                     if (!message.out && message.dialog_id == 777000
+@@ -19294,6 +19405,9 @@
+         LongSparseIntArray markAsReadMessagesOutboxFinal = markAsReadMessagesOutbox;
+         LongSparseArray<ArrayList<Integer>> markContentAsReadMessagesFinal = markContentAsReadMessages;
+         SparseIntArray markAsReadEncryptedFinal = markAsReadEncrypted;
++        if (deletedMessages != null && PorGramConfig.saveDeleted()) {
++            deletedMessages = porgramKeepDeleted(deletedMessages);
++        }
+         LongSparseArray<ArrayList<Integer>> deletedMessagesFinal = deletedMessages;
+         LongSparseArray<ArrayList<Integer>> deletedQuickRepliesMessagesFinal = deletedQuickReplyMessages;
+         LongSparseArray<ArrayList<Integer>> scheduledDeletedMessagesFinal = scheduledDeletedMessages;
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/NotificationCenter.java b/TMessagesProj/src/main/java/org/telegram/messenger/NotificationCenter.java
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/NotificationCenter.java	2026-12-11 09:44:17.656907341 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/NotificationCenter.java	2026-12-11 09:44:17.657934561 +0000
+@@ -393,6 +393,7 @@
+     public static final int communityPendingRequestsUpdate = totalEvents++;
+     public static final int communitySwitchedCollapsed = totalEvents++;
+     public static final int aiChatStyleUpdated = totalEvents++; // [AI-ALWAYS] args: dialogId
++    public static final int porgramMessagesChanged = totalEvents++;
+ 
+     public static boolean alreadyLogged;
+ 
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/PorGramConfig.java b/TMessagesProj/src/main/java/org/telegram/messenger/PorGramConfig.java
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/PorGramConfig.java	1970-01-01 00:00:00.000000000 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/PorGramConfig.java	2026-12-11 09:44:17.686248983 +0000
+@@ -0,0 +1,68 @@
++package org.telegram.messenger;
++
++import android.content.Context;
++import android.content.SharedPreferences;
++
++/**
++ * PorGram settings: ghost mode and message saving.
++ * Every ghost-mode switch works only while the master switch is on.
++ */
++public class PorGramConfig {
++
++    private static final String PREFS_NAME = "porgram";
++
++    public static final String KEY_GHOST_ENABLED = "ghost_enabled";
++    public static final String KEY_GHOST_NO_READ = "ghost_no_read";
++    public static final String KEY_GHOST_NO_STORIES = "ghost_no_stories";
++    public static final String KEY_GHOST_NO_ONLINE = "ghost_no_online";
++    public static final String KEY_GHOST_NO_TYPING = "ghost_no_typing";
++    public static final String KEY_SAVE_DELETED = "save_deleted";
++    public static final String KEY_SAVE_EDITS = "save_edits";
++
++    private static SharedPreferences prefs() {
++        return ApplicationLoader.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
++    }
++
++    public static boolean get(String key, boolean def) {
++        return prefs().getBoolean(key, def);
++    }
++
++    public static void set(String key, boolean value) {
++        prefs().edit().putBoolean(key, value).apply();
++    }
++
++    // raw values of the switches (what is shown in settings)
++    public static boolean isGhostEnabled() {
++        return get(KEY_GHOST_ENABLED, false);
++    }
++
++    public static boolean isOptionOn(String key) {
++        boolean def = !KEY_SAVE_DELETED.equals(key) && !KEY_SAVE_EDITS.equals(key);
++        return get(key, def);
++    }
++
++    // effective values (what the rest of the app asks)
++    public static boolean noRead() {
++        return isGhostEnabled() && isOptionOn(KEY_GHOST_NO_READ);
++    }
++
++    public static boolean noStories() {
++        return isGhostEnabled() && isOptionOn(KEY_GHOST_NO_STORIES);
++    }
++
++    public static boolean noOnline() {
++        return isGhostEnabled() && isOptionOn(KEY_GHOST_NO_ONLINE);
++    }
++
++    public static boolean noTyping() {
++        return isGhostEnabled() && isOptionOn(KEY_GHOST_NO_TYPING);
++    }
++
++    public static boolean saveDeleted() {
++        return get(KEY_SAVE_DELETED, false);
++    }
++
++    public static boolean saveEdits() {
++        return get(KEY_SAVE_EDITS, false);
++    }
++}
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/PorGramMessagesStore.java b/TMessagesProj/src/main/java/org/telegram/messenger/PorGramMessagesStore.java
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/PorGramMessagesStore.java	1970-01-01 00:00:00.000000000 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/PorGramMessagesStore.java	2026-12-11 09:44:17.689020759 +0000
+@@ -0,0 +1,145 @@
++package org.telegram.messenger;
++
++import android.content.ContentValues;
++import android.content.Context;
++import android.database.Cursor;
++import android.database.sqlite.SQLiteDatabase;
++import android.database.sqlite.SQLiteOpenHelper;
++
++import java.util.ArrayList;
++import java.util.HashSet;
++
++/**
++ * PorGram's own database: which messages were deleted by the other side
++ * (they are kept in Telegram's cache and only marked here) and edit history.
++ */
++public class PorGramMessagesStore extends SQLiteOpenHelper {
++
++    public static class Edit {
++        public final int editDate;
++        public final String oldText;
++
++        Edit(int editDate, String oldText) {
++            this.editDate = editDate;
++            this.oldText = oldText;
++        }
++    }
++
++    private static PorGramMessagesStore instance;
++
++    public static synchronized PorGramMessagesStore get() {
++        if (instance == null) {
++            instance = new PorGramMessagesStore(ApplicationLoader.applicationContext);
++        }
++        return instance;
++    }
++
++    private final HashSet<String> deleted = new HashSet<>();
++    private final HashSet<String> edited = new HashSet<>();
++    private boolean loaded;
++
++    private PorGramMessagesStore(Context context) {
++        super(context, "porgram.db", null, 1);
++    }
++
++    @Override
++    public void onCreate(SQLiteDatabase db) {
++        db.execSQL("CREATE TABLE deleted_messages(account INTEGER, dialog_id INTEGER, mid INTEGER, date INTEGER, PRIMARY KEY(account, dialog_id, mid))");
++        db.execSQL("CREATE TABLE edit_history(id INTEGER PRIMARY KEY AUTOINCREMENT, account INTEGER, dialog_id INTEGER, mid INTEGER, edit_date INTEGER, old_text TEXT)");
++        db.execSQL("CREATE INDEX edit_history_idx ON edit_history(account, dialog_id, mid)");
++    }
++
++    @Override
++    public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
++    }
++
++    private static String key(int account, long dialogId, int mid) {
++        return account + "_" + dialogId + "_" + mid;
++    }
++
++    private void ensureLoaded() {
++        if (loaded) {
++            return;
++        }
++        loaded = true;
++        try {
++            SQLiteDatabase db = getReadableDatabase();
++            Cursor c = db.rawQuery("SELECT account, dialog_id, mid FROM deleted_messages", null);
++            while (c.moveToNext()) {
++                deleted.add(key(c.getInt(0), c.getLong(1), c.getInt(2)));
++            }
++            c.close();
++            c = db.rawQuery("SELECT DISTINCT account, dialog_id, mid FROM edit_history", null);
++            while (c.moveToNext()) {
++                edited.add(key(c.getInt(0), c.getLong(1), c.getInt(2)));
++            }
++            c.close();
++        } catch (Exception e) {
++            FileLog.e(e);
++        }
++    }
++
++    public synchronized void markDeleted(int account, long dialogId, int mid, int date) {
++        ensureLoaded();
++        try {
++            ContentValues v = new ContentValues();
++            v.put("account", account);
++            v.put("dialog_id", dialogId);
++            v.put("mid", mid);
++            v.put("date", date);
++            getWritableDatabase().insertWithOnConflict("deleted_messages", null, v, SQLiteDatabase.CONFLICT_IGNORE);
++            deleted.add(key(account, dialogId, mid));
++        } catch (Exception e) {
++            FileLog.e(e);
++        }
++    }
++
++    public synchronized boolean isDeleted(int account, long dialogId, int mid) {
++        ensureLoaded();
++        return !deleted.isEmpty() && deleted.contains(key(account, dialogId, mid));
++    }
++
++    public synchronized void addEdit(int account, long dialogId, int mid, int editDate, String oldText) {
++        ensureLoaded();
++        try {
++            SQLiteDatabase db = getWritableDatabase();
++            Cursor c = db.rawQuery("SELECT old_text FROM edit_history WHERE account = ? AND dialog_id = ? AND mid = ? ORDER BY id DESC LIMIT 1",
++                new String[]{String.valueOf(account), String.valueOf(dialogId), String.valueOf(mid)});
++            boolean same = c.moveToFirst() && oldText.equals(c.getString(0));
++            c.close();
++            if (same) {
++                return;
++            }
++            ContentValues v = new ContentValues();
++            v.put("account", account);
++            v.put("dialog_id", dialogId);
++            v.put("mid", mid);
++            v.put("edit_date", editDate);
++            v.put("old_text", oldText);
++            db.insert("edit_history", null, v);
++            edited.add(key(account, dialogId, mid));
++        } catch (Exception e) {
++            FileLog.e(e);
++        }
++    }
++
++    public synchronized boolean hasEdits(int account, long dialogId, int mid) {
++        ensureLoaded();
++        return !edited.isEmpty() && edited.contains(key(account, dialogId, mid));
++    }
++
++    public synchronized ArrayList<Edit> getEdits(int account, long dialogId, int mid) {
++        ArrayList<Edit> result = new ArrayList<>();
++        try {
++            Cursor c = getReadableDatabase().rawQuery("SELECT edit_date, old_text FROM edit_history WHERE account = ? AND dialog_id = ? AND mid = ? ORDER BY id ASC",
++                new String[]{String.valueOf(account), String.valueOf(dialogId), String.valueOf(mid)});
++            while (c.moveToNext()) {
++                result.add(new Edit(c.getInt(0), c.getString(1)));
++            }
++            c.close();
++        } catch (Exception e) {
++            FileLog.e(e);
++        }
++        return result;
++    }
++}
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java	2026-12-11 09:44:17.681621326 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java	2026-12-11 09:44:17.682924274 +0000
+@@ -15726,6 +15726,9 @@
+             }
+         }
+         timeString = timeString(currentMessageObject, messageObject, edited, currentMessagesGroup != null ? currentMessagesGroup.getMaxEditDate() : messageObject.messageOwner.edit_date);
++        if (!timeString.isEmpty() && org.telegram.messenger.PorGramMessagesStore.get().isDeleted(currentAccount, messageObject.getDialogId(), messageObject.getId())) {
++            timeString = "удалено \u00b7 " + timeString;
++        }
+         if (currentMessageObject.messageOwner.video_processing_pending) {
+             timeString = formatString(R.string.ScheduledTimeApprox, timeString);
+         }
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java	2026-12-11 09:44:17.661764732 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java	2026-12-11 09:44:17.663307507 +0000
+@@ -1298,6 +1298,7 @@
+     public final static int OPTION_SUGGESTION_ADD_OFFER = 114;
+ 
+     public final static int OPTION_VIEW_STATISTICS = 115;
++    public final static int OPTION_PORGRAM_EDIT_HISTORY = 9001;
+     public final static int OPTION_WELCOME_REVERT = 116;
+     public final static int OPTION_SEND_MONEY = 117;
+     public final static int OPTION_STOP_LIVE_LOCATION = 118;
+@@ -2964,6 +2965,7 @@
+             .add(NotificationCenter.didLoadSendAsPeers)
+             .add(NotificationCenter.closeChatActivity)
+             .add(NotificationCenter.messagesDeleted)
++            .add(NotificationCenter.porgramMessagesChanged)
+             .add(NotificationCenter.historyCleared)
+             .add(NotificationCenter.messageReceivedByServer)
+             .add(NotificationCenter.messageReceivedByAck)
+@@ -23634,6 +23636,8 @@
+             if (updated && chatAdapter != null) {
+                 chatAdapter.notifyDataSetChanged(false);
+             }
++        } else if (id == NotificationCenter.porgramMessagesChanged) {
++            updateVisibleRows();
+         } else if (id == NotificationCenter.messagesDeleted) {
+             boolean scheduled = (Boolean) args[2];
+             if (scheduled != (chatMode == MODE_SCHEDULED)) {
+@@ -35671,6 +35675,23 @@
+                 getMediaDataController().addRecentSticker(MediaDataController.TYPE_FAVE, selectedObject, selectedObject.getDocument(), (int) (System.currentTimeMillis() / 1000), true);
+                 break;
+             }
++            case OPTION_PORGRAM_EDIT_HISTORY: {
++                final ArrayList<org.telegram.messenger.PorGramMessagesStore.Edit> edits = org.telegram.messenger.PorGramMessagesStore.get().getEdits(currentAccount, selectedObject.getDialogId(), selectedObject.getId());
++                final StringBuilder sb = new StringBuilder();
++                for (int i = edits.size() - 1; i >= 0; i--) {
++                    org.telegram.messenger.PorGramMessagesStore.Edit e = edits.get(i);
++                    if (sb.length() > 0) {
++                        sb.append("\n\n");
++                    }
++                    sb.append(LocaleController.formatDateAudio(e.editDate, false)).append(":\n").append(e.oldText);
++                }
++                AlertDialog.Builder historyBuilder = new AlertDialog.Builder(getParentActivity(), themeDelegate);
++                historyBuilder.setTitle("История правок");
++                historyBuilder.setMessage(sb.length() > 0 ? sb.toString() : "Нет сохранённых версий");
++                historyBuilder.setPositiveButton(getString(R.string.OK), null);
++                showDialog(historyBuilder.create());
++                break;
++            }
+             case OPTION_COPY_LINK: {
+                 TLRPC.TL_channels_exportMessageLink req = new TLRPC.TL_channels_exportMessageLink();
+                 if (selectedObject == replyingMessageObject && isComments) {
+@@ -47450,6 +47471,11 @@
+                     options.add(OPTION_COPY);
+                     icons.add(R.drawable.msg_copy);
+                 }
++                if (selectedObject != null && org.telegram.messenger.PorGramMessagesStore.get().hasEdits(currentAccount, selectedObject.getDialogId(), selectedObject.getId())) {
++                    items.add("История правок");
++                    options.add(OPTION_PORGRAM_EDIT_HISTORY);
++                    icons.add(R.drawable.msg_log);
++                }
+                 if (!isThreadChat() && chatMode != MODE_SCHEDULED && currentChat != null && primaryMessage != null && (currentChat.has_link || primaryMessage.hasReplies()) && currentChat.megagroup && primaryMessage.canViewThread()) {
+                     if (primaryMessage.hasReplies()) {
+                         items.add(LocaleController.formatPluralString("ViewReplies", primaryMessage.getRepliesCount()));
+@@ -47778,6 +47804,11 @@
+                     options.add(OPTION_COPY);
+                     icons.add(R.drawable.msg_copy);
+                 }
++                if (selectedObject != null && org.telegram.messenger.PorGramMessagesStore.get().hasEdits(currentAccount, selectedObject.getDialogId(), selectedObject.getId())) {
++                    items.add("История правок");
++                    options.add(OPTION_PORGRAM_EDIT_HISTORY);
++                    icons.add(R.drawable.msg_log);
++                }
+                 if (!isThreadChat() && chatMode != MODE_SCHEDULED && currentChat != null && primaryMessage != null && (currentChat.has_link || primaryMessage.hasReplies()) && currentChat.megagroup && primaryMessage.canViewThread()) {
+                     if (primaryMessage.hasReplies()) {
+                         items.add(LocaleController.formatPluralString("ViewReplies", primaryMessage.getRepliesCount()));
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/EmojiAnimationsOverlay.java b/TMessagesProj/src/main/java/org/telegram/ui/EmojiAnimationsOverlay.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/EmojiAnimationsOverlay.java	2026-12-11 09:44:17.677040115 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/EmojiAnimationsOverlay.java	2026-12-11 09:44:17.677979118 +0000
+@@ -907,6 +907,10 @@
+         }
+         interaction.interaction.data = jsonObject.toString();
+ 
++        if (org.telegram.messenger.PorGramConfig.noTyping()) {
++            clearSendingInfo();
++            return;
++        }
+         TLRPC.TL_messages_setTyping req = new TLRPC.TL_messages_setTyping();
+         if (threadMsgId != 0) {
+             req.top_msg_id = (int) threadMsgId;
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramAboutActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/PorGramAboutActivity.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/PorGramAboutActivity.java	1970-01-01 00:00:00.000000000 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramAboutActivity.java	2026-12-11 09:44:17.699541227 +0000
+@@ -0,0 +1,67 @@
++package org.telegram.ui;
++
++import android.view.View;
++
++import org.telegram.messenger.R;
++import org.telegram.messenger.browser.Browser;
++import org.telegram.ui.Components.IconBackgroundColors;
++import org.telegram.ui.Components.UItem;
++import org.telegram.ui.Components.UniversalAdapter;
++import org.telegram.ui.Components.UniversalFragment;
++
++import java.util.ArrayList;
++
++/**
++ * "О PorGram": screen with credits and the list of mod features.
++ */
++public class PorGramAboutActivity extends UniversalFragment {
++
++    public static final String VERSION = "0.1";
++
++    // every row needs its own id (the adapter diff matches rows by id)
++    private static final int ID_HEADER_ABOUT = 100, ID_ABOUT_TEXT = 101;
++    private static final int ID_HEADER_FEATURES = 110, ID_FEATURES_TEXT = 111;
++    private static final int ID_HEADER_AUTHORS = 120, ID_AUTHOR = 121, ID_AUTHORS_TEXT = 122;
++    private static final int ID_GAP_1 = 130, ID_GAP_2 = 131;
++
++    @Override
++    protected CharSequence getTitle() {
++        return "О PorGram";
++    }
++
++    @Override
++    protected void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
++        items.add(UItem.asHeader(ID_HEADER_ABOUT, "PorGram " + VERSION));
++        items.add(UItem.asShadow(ID_ABOUT_TEXT,
++            "PorGram — уникальный мод Telegram для Android. " +
++            "В нём собраны функции в духе AyuGram и собственные доработки: " +
++            "больше приватности, больше контроля над чатами и настройки, которых нет в официальном клиенте."));
++
++        items.add(UItem.asHeader(ID_HEADER_FEATURES, "Возможности"));
++        items.add(UItem.asShadow(ID_FEATURES_TEXT,
++            "• Функции AyuGram\n" +
++            "• Режим призрака — не отправляется статус «в сети» и отметка о прочтении\n" +
++            "• Скриншоты в секретных чатах\n" +
++            "• Сохранение удалённых сообщений\n" +
++            "• Отдельный раздел настроек мода\n" +
++            "• Новые функции добавляются с каждой версией"));
++
++        items.add(UItem.asHeader(ID_HEADER_AUTHORS, "Участники создания"));
++        items.add(UItem.asButton(ID_AUTHOR, R.drawable.settings_features, "@Voronenochek", "Автор мода"));
++        items.add(UItem.asShadow(ID_AUTHORS_TEXT,
++            "PorGram основан на открытом исходном коде Telegram для Android (GPL v2+). " +
++            "Это неофициальный клиент, не связанный с Telegram FZ-LLC."));
++    }
++
++    @Override
++    protected void onClick(UItem item, View view, int position, float x, float y) {
++        if (item.id == ID_AUTHOR) {
++            Browser.openUrl(getContext(), "https://t.me/Voronenochek");
++        }
++    }
++
++    @Override
++    protected boolean onLongClick(UItem item, View view, int position, float x, float y) {
++        return false;
++    }
++}
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramGhostActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/PorGramGhostActivity.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/PorGramGhostActivity.java	1970-01-01 00:00:00.000000000 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramGhostActivity.java	2026-12-11 09:44:17.694369103 +0000
+@@ -0,0 +1,68 @@
++package org.telegram.ui;
++
++import android.view.View;
++
++import org.telegram.messenger.PorGramConfig;
++import org.telegram.ui.Components.UItem;
++import org.telegram.ui.Components.UniversalAdapter;
++import org.telegram.ui.Components.UniversalFragment;
++
++import java.util.ArrayList;
++
++/**
++ * "Режим призрака": every switch is independent, the master switch turns the whole mode on or off.
++ */
++public class PorGramGhostActivity extends UniversalFragment {
++
++    private static final int ID_MASTER = 1, ID_READ = 2, ID_STORIES = 3, ID_ONLINE = 4, ID_TYPING = 5;
++    private static final int ID_MASTER_INFO = 10, ID_HEADER = 11, ID_INFO = 12;
++
++    @Override
++    protected CharSequence getTitle() {
++        return "Режим призрака";
++    }
++
++    @Override
++    protected void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
++        items.add(UItem.asButtonCheck(ID_MASTER, "Включить режим призрака",
++            "Главный переключатель. Выключен — ничего из списка ниже не работает.")
++            .setChecked(PorGramConfig.isGhostEnabled()));
++        items.add(UItem.asShadow(ID_MASTER_INFO, null));
++
++        items.add(UItem.asHeader(ID_HEADER, "Что скрывать"));
++        items.add(UItem.asButtonCheck(ID_READ, "Не читать сообщения",
++            "Собеседник не увидит, что вы прочитали сообщение. Прослушивание голосовых и видеосообщений тоже не отмечается прочитанным.")
++            .setChecked(PorGramConfig.isOptionOn(PorGramConfig.KEY_GHOST_NO_READ)));
++        items.add(UItem.asButtonCheck(ID_STORIES, "Не смотреть истории",
++            "Просмотр историй не отправляется автору. Реакция или ответ на историю всё равно отметят её просмотренной.")
++            .setChecked(PorGramConfig.isOptionOn(PorGramConfig.KEY_GHOST_NO_STORIES)));
++        items.add(UItem.asButtonCheck(ID_ONLINE, "Не отправлять онлайн",
++            "Статус «в сети» не отправляется при открытии приложения. Если вы отправите сообщение, сервер может показать вас онлайн.")
++            .setChecked(PorGramConfig.isOptionOn(PorGramConfig.KEY_GHOST_NO_ONLINE)));
++        items.add(UItem.asButtonCheck(ID_TYPING, "Не отправлять «печатает»",
++            "Отключает «печатает…», «выбирает стикер», «записывает голосовое» и другие статусы действий.")
++            .setChecked(PorGramConfig.isOptionOn(PorGramConfig.KEY_GHOST_NO_TYPING)));
++        items.add(UItem.asShadow(ID_INFO, "Каждый пункт можно включить или выключить отдельно."));
++    }
++
++    @Override
++    protected void onClick(UItem item, View view, int position, float x, float y) {
++        String key;
++        switch (item.id) {
++            case ID_MASTER: key = PorGramConfig.KEY_GHOST_ENABLED; break;
++            case ID_READ: key = PorGramConfig.KEY_GHOST_NO_READ; break;
++            case ID_STORIES: key = PorGramConfig.KEY_GHOST_NO_STORIES; break;
++            case ID_ONLINE: key = PorGramConfig.KEY_GHOST_NO_ONLINE; break;
++            case ID_TYPING: key = PorGramConfig.KEY_GHOST_NO_TYPING; break;
++            default: return;
++        }
++        boolean current = item.id == ID_MASTER ? PorGramConfig.isGhostEnabled() : PorGramConfig.isOptionOn(key);
++        PorGramConfig.set(key, !current);
++        listView.adapter.update(true);
++    }
++
++    @Override
++    protected boolean onLongClick(UItem item, View view, int position, float x, float y) {
++        return false;
++    }
++}
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramSavingActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/PorGramSavingActivity.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/PorGramSavingActivity.java	1970-01-01 00:00:00.000000000 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramSavingActivity.java	2026-12-11 09:44:17.696996693 +0000
+@@ -0,0 +1,52 @@
++package org.telegram.ui;
++
++import android.view.View;
++
++import org.telegram.messenger.PorGramConfig;
++import org.telegram.ui.Components.UItem;
++import org.telegram.ui.Components.UniversalAdapter;
++import org.telegram.ui.Components.UniversalFragment;
++
++import java.util.ArrayList;
++
++/**
++ * "Удалённые сообщения": keeping deleted messages and edit history.
++ */
++public class PorGramSavingActivity extends UniversalFragment {
++
++    private static final int ID_DELETED = 1, ID_EDITS = 2, ID_HEADER = 10, ID_INFO = 11;
++
++    @Override
++    protected CharSequence getTitle() {
++        return "Удалённые сообщения";
++    }
++
++    @Override
++    protected void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
++        items.add(UItem.asHeader(ID_HEADER, "Сохранение"));
++        items.add(UItem.asButtonCheck(ID_DELETED, "Сохранять удалённые сообщения",
++            "Если собеседник удалит сообщение, оно останется в чате с пометкой «удалено». Диалоги с ботами не затрагиваются.")
++            .setChecked(PorGramConfig.saveDeleted()));
++        items.add(UItem.asButtonCheck(ID_EDITS, "Сохранять историю правок",
++            "Прежние версии изменённого сообщения сохраняются. Нажмите на сообщение и выберите «История правок».")
++            .setChecked(PorGramConfig.saveEdits()));
++        items.add(UItem.asShadow(ID_INFO, "Сообщения хранятся только на вашем устройстве. Если очистить кэш Telegram, удалённые сообщения пропадут вместе с ним."));
++    }
++
++    @Override
++    protected void onClick(UItem item, View view, int position, float x, float y) {
++        if (item.id == ID_DELETED) {
++            PorGramConfig.set(PorGramConfig.KEY_SAVE_DELETED, !PorGramConfig.saveDeleted());
++        } else if (item.id == ID_EDITS) {
++            PorGramConfig.set(PorGramConfig.KEY_SAVE_EDITS, !PorGramConfig.saveEdits());
++        } else {
++            return;
++        }
++        listView.adapter.update(true);
++    }
++
++    @Override
++    protected boolean onLongClick(UItem item, View view, int position, float x, float y) {
++        return false;
++    }
++}
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramSettingsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/PorGramSettingsActivity.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/PorGramSettingsActivity.java	1970-01-01 00:00:00.000000000 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramSettingsActivity.java	2026-12-11 09:44:17.691659875 +0000
+@@ -0,0 +1,54 @@
++package org.telegram.ui;
++
++import android.view.View;
++
++import org.telegram.messenger.PorGramConfig;
++import org.telegram.ui.Components.UItem;
++import org.telegram.ui.Components.UniversalAdapter;
++import org.telegram.ui.Components.UniversalFragment;
++
++import java.util.ArrayList;
++
++/**
++ * "Настройки PorGram": entry screen with the mod's sections.
++ */
++public class PorGramSettingsActivity extends UniversalFragment {
++
++    private static final int ID_GHOST = 1, ID_SAVING = 2, ID_INFO = 3, ID_HEADER = 4;
++
++    @Override
++    protected CharSequence getTitle() {
++        return "Настройки PorGram";
++    }
++
++    @Override
++    public void onResume() {
++        super.onResume();
++        if (listView != null) {
++            listView.adapter.update(true);
++        }
++    }
++
++    @Override
++    protected void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
++        items.add(UItem.asHeader(ID_HEADER, "Разделы"));
++        items.add(UItem.asButton(ID_GHOST, "Режим призрака", PorGramConfig.isGhostEnabled() ? "Вкл" : "Выкл"));
++        items.add(UItem.asButton(ID_SAVING, "Удалённые сообщения",
++            (PorGramConfig.saveDeleted() || PorGramConfig.saveEdits()) ? "Вкл" : "Выкл"));
++        items.add(UItem.asShadow(ID_INFO, "Настройки применяются сразу, перезапуск не нужен."));
++    }
++
++    @Override
++    protected void onClick(UItem item, View view, int position, float x, float y) {
++        if (item.id == ID_GHOST) {
++            presentFragment(new PorGramGhostActivity());
++        } else if (item.id == ID_SAVING) {
++            presentFragment(new PorGramSavingActivity());
++        }
++    }
++
++    @Override
++    protected boolean onLongClick(UItem item, View view, int position, float x, float y) {
++        return false;
++    }
++}
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java	2026-12-11 09:44:17.667628356 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java	2026-12-11 09:44:17.668654380 +0000
+@@ -794,6 +794,11 @@
+             items.add(UItem.asShadow(null));
+         }
+ 
++        // PorGram: own section on top of the settings
++        items.add(SettingCell.Factory.of(101, IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom, R.drawable.settings_privacy, "Настройки PorGram", "Режим призрака, удалённые сообщения"));
++        items.add(SettingCell.Factory.of(100, IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom, R.drawable.settings_features, "О PorGram", "Создатели и возможности мода"));
++        items.add(UItem.asShadow(null));
++
+         items.add(SettingCell.Factory.of(1, IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom, R.drawable.settings_account, getString(R.string.SettingsAccount), getString(R.string.SettingsAccountInfo)));
+         items.add(SettingCell.Factory.of(2, IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom, R.drawable.settings_chat, getString(R.string.SettingsChat), getString(R.string.SettingsChatInfo)));
+         items.add(SettingCell.Factory.of(3, IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom, R.drawable.settings_privacy, getString(R.string.SettingsPrivacySecurity), getString(R.string.SettingsPrivacySecurityInfo)));
+@@ -907,6 +912,12 @@
+             return;
+         }
+         switch (item.id) {
++            case 100:
++                presentSettingFragment(new PorGramAboutActivity());
++                break;
++            case 101:
++                presentSettingFragment(new PorGramSettingsActivity());
++                break;
+             case 1:
+                 presentSettingFragment(new UserInfoActivity());
+                 break;
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/Stories/StoriesController.java b/TMessagesProj/src/main/java/org/telegram/ui/Stories/StoriesController.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Stories/StoriesController.java	2026-12-11 09:44:17.672208363 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Stories/StoriesController.java	2026-12-11 09:44:17.673195477 +0000
+@@ -1342,10 +1342,12 @@
+             if (!profile) {
+                 storiesStorage.updateMaxReadId(dialogId, newReadId);
+             }
+-            TL_stories.TL_stories_readStories req = new TL_stories.TL_stories_readStories();
+-            req.peer = MessagesController.getInstance(currentAccount).getInputPeer(dialogId);
+-            req.max_id = storyItem.id;
+-            ConnectionsManager.getInstance(currentAccount).sendRequest(req, null);
++            if (!org.telegram.messenger.PorGramConfig.noStories()) {
++                TL_stories.TL_stories_readStories req = new TL_stories.TL_stories_readStories();
++                req.peer = MessagesController.getInstance(currentAccount).getInputPeer(dialogId);
++                req.max_id = storyItem.id;
++                ConnectionsManager.getInstance(currentAccount).sendRequest(req, null);
++            }
+             NotificationCenter.getInstance(currentAccount).postNotificationName(NotificationCenter.storiesReadUpdated);
+             return true;
+         }
+@@ -3770,10 +3772,12 @@
+             if (seenStories.contains(storyId)) return false;
+             seenStories.add(storyId);
+             saveCache();
+-            TL_stories.TL_stories_incrementStoryViews req = new TL_stories.TL_stories_incrementStoryViews();
+-            req.peer = MessagesController.getInstance(currentAccount).getInputPeer(dialogId);
+-            req.id.add(storyId);
+-            ConnectionsManager.getInstance(currentAccount).sendRequest(req, (response, error) -> {});
++            if (!org.telegram.messenger.PorGramConfig.noStories()) {
++                TL_stories.TL_stories_incrementStoryViews req = new TL_stories.TL_stories_incrementStoryViews();
++                req.peer = MessagesController.getInstance(currentAccount).getInputPeer(dialogId);
++                req.id.add(storyId);
++                ConnectionsManager.getInstance(currentAccount).sendRequest(req, (response, error) -> {});
++            }
+             NotificationCenter.getInstance(currentAccount).postNotificationName(NotificationCenter.storiesReadUpdated);
+             return true;
+         }

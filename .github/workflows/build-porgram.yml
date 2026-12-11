@@ -62,3 +62,5 @@ jobs:
           path: TMessagesProj_AppStandalone/build/outputs/apk/**/*.apk
           if-no-files-found: error
           retention-days: 14
+
+# Patch validation is also run by verify-porgram-patch.yml on branch pushes.

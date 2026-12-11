@@ -24,7 +24,16 @@ jobs:
       - name: Checkout Telegram source
         uses: actions/checkout@v4
         with:
-          submodules: recursive
+          fetch-depth: 1
+
+      - name: Check and apply PorGram patch
+        run: |
+          if [ ! -f porgram.patch ]; then
+            echo "::error::porgram.patch is missing from the repository root."
+            exit 1
+          fi
+          git apply --check porgram.patch
+          git apply --verbose porgram.patch
 
       - name: Set up Java
         uses: actions/setup-java@v4
@@ -36,15 +45,6 @@ jobs:
         run: |
           yes | sdkmanager --licenses > /dev/null || true
           sdkmanager "build-tools;36.0.0" "platforms;android-36" "platform-tools" "ndk;27.2.12479018" "cmake;3.22.1"
-
-      - name: Check and apply PorGram patch
-        run: |
-          if [ ! -f porgram.patch ]; then
-            echo "::error::porgram.patch is missing from the repository root."
-            exit 1
-          fi
-          git apply --check porgram.patch
-          git apply --verbose porgram.patch
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4

@@ -1,7 +1,28 @@
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/LiteMode.java b/TMessagesProj/src/main/java/org/telegram/messenger/LiteMode.java
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/LiteMode.java	2026-12-11 19:33:41.826257192 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/LiteMode.java	2026-12-11 19:33:41.827312043 +0000
+@@ -210,6 +210,9 @@
+     }
+ 
+     public static boolean isEnabled(int flag) {
++        if (PorGramConfig.forceGlass() && (flag == FLAG_LIQUID_GLASS || flag == FLAG_CHAT_BLUR && isBlurSupported())) {
++            return true;
++        }
+         if (flag == FLAG_CHAT_FORUM_TWOCOLUMN && AndroidUtilities.isTablet()) {
+             // always enabled for tablets
+             return true;
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java
---- a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java	2026-12-11 09:44:17.651847208 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java	2026-12-11 09:44:17.653097988 +0000
-@@ -8640,6 +8640,102 @@
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java	2026-12-11 19:33:41.814290738 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java	2026-12-11 19:33:41.816517835 +0000
+@@ -401,6 +401,7 @@
+     private int statusRequest;
+     private int statusSettingState;
+     private boolean offlineSent;
++    private long porgramLastOffline;
+     private String uploadingAvatar;
+     private final LongSparseArray<ArrayList<MessageObject>> welcomeMessages = new LongSparseArray<>();
+ 
+@@ -8640,6 +8641,102 @@
          });
      }
  
@@ -104,18 +125,25 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesControlle
      public void updateTimerProc() {
          long currentTime = System.currentTimeMillis();
  
-@@ -8648,7 +8744,9 @@
+@@ -8648,7 +8745,16 @@
          SimBindController.getInstance(currentAccount).onTimerTick();
  
          if (getUserConfig().isClientActivated()) {
 -            if (!ignoreSetOnline && getConnectionsManager().getPauseTime() == 0 && ApplicationLoader.isScreenOn && !ApplicationLoader.mainInterfacePausedStageQueue) {
 +            if (PorGramConfig.noOnline()) {
-+                // PorGram ghost mode: the online/offline status is never sent
++                // PorGram ghost mode: "online" is never sent; "offline" is repeated so that
++                // the server doesn't keep us online after sending a message or from another session
++                if (Math.abs(currentTime - porgramLastOffline) >= 20000) {
++                    porgramLastOffline = currentTime;
++                    TL_account.updateStatus ghostReq = new TL_account.updateStatus();
++                    ghostReq.offline = true;
++                    getConnectionsManager().sendRequest(ghostReq, (response, error) -> {});
++                }
 +            } else if (!ignoreSetOnline && getConnectionsManager().getPauseTime() == 0 && ApplicationLoader.isScreenOn && !ApplicationLoader.mainInterfacePausedStageQueue) {
                  if (ApplicationLoader.mainInterfacePausedStageQueueTime != 0 && Math.abs(ApplicationLoader.mainInterfacePausedStageQueueTime - System.currentTimeMillis()) > 1000) {
                      if (statusSettingState != 1 && (lastStatusUpdateTime == 0 || Math.abs(System.currentTimeMillis() - lastStatusUpdateTime) >= 55000 || offlineSent)) {
                          statusSettingState = 1;
-@@ -9519,6 +9617,9 @@
+@@ -9519,6 +9625,9 @@
      }
  
      public boolean sendTyping(long dialogId, long threadMsgId, int action, String emojicon, int classGuid) {
@@ -125,7 +153,7 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesControlle
          if (action < 0 || action >= sendingTypings.length || dialogId == 0) {
              return false;
          }
-@@ -12575,7 +12676,7 @@
+@@ -12575,7 +12684,7 @@
          getNotificationCenter().postNotificationName(NotificationCenter.messagesReadContent, dialogId, arrayList);
          if (messageObject.getId() < 0) {
              markMessageAsRead(messageObject.getDialogId(), messageObject.messageOwner.random_id, Integer.MIN_VALUE);
@@ -134,7 +162,7 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesControlle
              if (messageObject.messageOwner.peer_id.channel_id != 0) {
                  TLRPC.TL_channels_readMessageContents req = new TLRPC.TL_channels_readMessageContents();
                  req.channel = getInputChannel(messageObject.messageOwner.peer_id.channel_id);
-@@ -12601,6 +12702,9 @@
+@@ -12601,6 +12710,9 @@
  
      public void markMentionMessageAsRead(int mid, long channelId, long did) {
          getMessagesStorage().markMentionMessageAsRead(-channelId, mid, did);
@@ -144,7 +172,7 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesControlle
          if (channelId != 0) {
              TLRPC.TL_channels_readMessageContents req = new TLRPC.TL_channels_readMessageContents();
              req.channel = getInputChannel(channelId);
-@@ -12725,6 +12829,10 @@
+@@ -12725,6 +12837,10 @@
      }
  
      private void completeReadTask(ReadTask task) {
@@ -155,7 +183,7 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesControlle
          if (task.replyId != 0 && task.monoForumPeerId == 0) {
              TLRPC.TL_messages_readDiscussion req = new TLRPC.TL_messages_readDiscussion();
              req.msg_id = (int) task.replyId;
-@@ -17718,6 +17826,9 @@
+@@ -17718,6 +17834,9 @@
                  }
  
                  ImageLoader.saveMessageThumbs(message);
@@ -165,7 +193,7 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesControlle
                  AndroidUtilities.runOnUIThread(() -> {
                      getSendMessagesHelper().onMessageEdited(message);
                      if (!message.out && message.dialog_id == 777000
-@@ -19294,6 +19405,9 @@
+@@ -19294,6 +19413,9 @@
          LongSparseIntArray markAsReadMessagesOutboxFinal = markAsReadMessagesOutbox;
          LongSparseArray<ArrayList<Integer>> markContentAsReadMessagesFinal = markContentAsReadMessages;
          SparseIntArray markAsReadEncryptedFinal = markAsReadEncrypted;
@@ -176,8 +204,8 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesControlle
          LongSparseArray<ArrayList<Integer>> deletedQuickRepliesMessagesFinal = deletedQuickReplyMessages;
          LongSparseArray<ArrayList<Integer>> scheduledDeletedMessagesFinal = scheduledDeletedMessages;
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/NotificationCenter.java b/TMessagesProj/src/main/java/org/telegram/messenger/NotificationCenter.java
---- a/TMessagesProj/src/main/java/org/telegram/messenger/NotificationCenter.java	2026-12-11 09:44:17.656907341 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/messenger/NotificationCenter.java	2026-12-11 09:44:17.657934561 +0000
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/NotificationCenter.java	2026-12-11 19:33:41.819968403 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/NotificationCenter.java	2026-12-11 19:33:41.821928503 +0000
 @@ -393,6 +393,7 @@
      public static final int communityPendingRequestsUpdate = totalEvents++;
      public static final int communitySwitchedCollapsed = totalEvents++;
@@ -188,8 +216,8 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/NotificationCente
  
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/PorGramConfig.java b/TMessagesProj/src/main/java/org/telegram/messenger/PorGramConfig.java
 --- a/TMessagesProj/src/main/java/org/telegram/messenger/PorGramConfig.java	1970-01-01 00:00:00.000000000 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/messenger/PorGramConfig.java	2026-12-11 09:44:17.686248983 +0000
-@@ -0,0 +1,68 @@
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/PorGramConfig.java	2026-12-11 19:33:41.899702741 +0000
+@@ -0,0 +1,123 @@
 +package org.telegram.messenger;
 +
 +import android.content.Context;
@@ -210,6 +238,14 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/PorGramConfig.jav
 +    public static final String KEY_GHOST_NO_TYPING = "ghost_no_typing";
 +    public static final String KEY_SAVE_DELETED = "save_deleted";
 +    public static final String KEY_SAVE_EDITS = "save_edits";
++    public static final String KEY_SECRET_SCREENSHOTS = "secret_screenshots";
++    public static final String KEY_BYPASS_NOFORWARDS = "bypass_noforwards";
++    public static final String KEY_FORCE_GLASS = "force_glass";
++
++    // cached: read for every deserialized message
++    private static volatile int secretScreenshotsCache = -1;
++    private static volatile int bypassNoForwardsCache = -1;
++    private static volatile int forceGlassCache = -1;
 +
 +    private static SharedPreferences prefs() {
 +        return ApplicationLoader.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
@@ -221,6 +257,13 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/PorGramConfig.jav
 +
 +    public static void set(String key, boolean value) {
 +        prefs().edit().putBoolean(key, value).apply();
++        if (KEY_SECRET_SCREENSHOTS.equals(key)) {
++            secretScreenshotsCache = value ? 1 : 0;
++        } else if (KEY_BYPASS_NOFORWARDS.equals(key)) {
++            bypassNoForwardsCache = value ? 1 : 0;
++        } else if (KEY_FORCE_GLASS.equals(key)) {
++            forceGlassCache = value ? 1 : 0;
++        }
 +    }
 +
 +    // raw values of the switches (what is shown in settings)
@@ -229,7 +272,11 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/PorGramConfig.jav
 +    }
 +
 +    public static boolean isOptionOn(String key) {
-+        boolean def = !KEY_SAVE_DELETED.equals(key) && !KEY_SAVE_EDITS.equals(key);
++        boolean def = !KEY_SAVE_DELETED.equals(key) && !KEY_SAVE_EDITS.equals(key)
++            && !KEY_SECRET_SCREENSHOTS.equals(key) && !KEY_BYPASS_NOFORWARDS.equals(key);
++        if (KEY_FORCE_GLASS.equals(key)) {
++            def = true;
++        }
 +        return get(key, def);
 +    }
 +
@@ -257,10 +304,46 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/PorGramConfig.jav
 +    public static boolean saveEdits() {
 +        return get(KEY_SAVE_EDITS, false);
 +    }
++
++    /** Screenshots and screen recording in secret chats. */
++    public static boolean allowSecretScreenshots() {
++        int v = secretScreenshotsCache;
++        if (v < 0) {
++            v = get(KEY_SECRET_SCREENSHOTS, false) ? 1 : 0;
++            secretScreenshotsCache = v;
++        }
++        return v == 1;
++    }
++
++    /** Ignore "restrict saving content" (forwarding, copying, saving, screenshots) in chats. */
++    public static boolean bypassNoForwards() {
++        int v = bypassNoForwardsCache;
++        if (v < 0) {
++            if (ApplicationLoader.applicationContext == null) {
++                return false;
++            }
++            v = get(KEY_BYPASS_NOFORWARDS, false) ? 1 : 0;
++            bypassNoForwardsCache = v;
++        }
++        return v == 1;
++    }
++
++    /** Glass / blur effects are turned on even where the device performance class would switch them off. */
++    public static boolean forceGlass() {
++        int v = forceGlassCache;
++        if (v < 0) {
++            if (ApplicationLoader.applicationContext == null) {
++                return false;
++            }
++            v = get(KEY_FORCE_GLASS, true) ? 1 : 0;
++            forceGlassCache = v;
++        }
++        return v == 1;
++    }
 +}
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/PorGramMessagesStore.java b/TMessagesProj/src/main/java/org/telegram/messenger/PorGramMessagesStore.java
 --- a/TMessagesProj/src/main/java/org/telegram/messenger/PorGramMessagesStore.java	1970-01-01 00:00:00.000000000 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/messenger/PorGramMessagesStore.java	2026-12-11 09:44:17.689020759 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/PorGramMessagesStore.java	2026-12-11 19:33:41.902645097 +0000
 @@ -0,0 +1,145 @@
 +package org.telegram.messenger;
 +
@@ -407,9 +490,195 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/PorGramMessagesSt
 +        return result;
 +    }
 +}
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/SharedConfig.java b/TMessagesProj/src/main/java/org/telegram/messenger/SharedConfig.java
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/SharedConfig.java	2026-12-11 19:33:41.831540475 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/SharedConfig.java	2026-12-11 19:33:41.832586421 +0000
+@@ -1732,7 +1732,7 @@
+     }
+ 
+     public static boolean canBlurChat() {
+-        return LiteMode.isBlurSupported() && (getDevicePerformanceClass() >= PERFORMANCE_CLASS_AVERAGE || BuildVars.DEBUG_PRIVATE_VERSION);
++        return LiteMode.isBlurSupported() && (getDevicePerformanceClass() >= PERFORMANCE_CLASS_AVERAGE || BuildVars.DEBUG_PRIVATE_VERSION || PorGramConfig.forceGlass());
+     }
+ 
+     public static boolean chatBlurEnabled() {
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/tgnet/TLRPC.java b/TMessagesProj/src/main/java/org/telegram/tgnet/TLRPC.java
+--- a/TMessagesProj/src/main/java/org/telegram/tgnet/TLRPC.java	2026-12-11 19:33:41.891968406 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/tgnet/TLRPC.java	2026-12-11 19:33:41.895447676 +0000
+@@ -40277,7 +40277,7 @@
+             deactivated = hasFlag(flags, FLAG_5);
+             call_active = hasFlag(flags, FLAG_23);
+             call_not_empty = hasFlag(flags, FLAG_24);
+-            noforwards = hasFlag(flags, FLAG_25);
++            noforwards = hasFlag(flags, FLAG_25) && !org.telegram.messenger.PorGramConfig.bypassNoForwards();
+             id = stream.readInt64(exception);
+             title = stream.readString(exception);
+             photo = ChatPhoto.TLdeserialize(stream, stream.readInt32(exception), exception, allowStrippedThumb);
+@@ -40554,7 +40554,7 @@
+             call_not_empty = hasFlag(flags, FLAG_24);
+             fake = hasFlag(flags, FLAG_25);
+             gigagroup = hasFlag(flags, FLAG_26);
+-            noforwards = hasFlag(flags, FLAG_27);
++            noforwards = hasFlag(flags, FLAG_27) && !org.telegram.messenger.PorGramConfig.bypassNoForwards();
+             join_to_send = hasFlag(flags, FLAG_28);
+             join_request = hasFlag(flags, FLAG_29);
+             forum = hasFlag(flags, FLAG_30);
+@@ -40751,7 +40751,7 @@
+             call_not_empty = hasFlag(flags, FLAG_24);
+             fake = hasFlag(flags, FLAG_25);
+             gigagroup = hasFlag(flags, FLAG_26);
+-            noforwards = hasFlag(flags, FLAG_27);
++            noforwards = hasFlag(flags, FLAG_27) && !org.telegram.messenger.PorGramConfig.bypassNoForwards();
+             join_to_send = hasFlag(flags, FLAG_28);
+             join_request = hasFlag(flags, FLAG_29);
+             forum = hasFlag(flags, FLAG_30);
+@@ -40940,7 +40940,7 @@
+             call_not_empty = hasFlag(flags, FLAG_24);
+             fake = hasFlag(flags, FLAG_25);
+             gigagroup = hasFlag(flags, FLAG_26);
+-            noforwards = hasFlag(flags, FLAG_27);
++            noforwards = hasFlag(flags, FLAG_27) && !org.telegram.messenger.PorGramConfig.bypassNoForwards();
+             join_to_send = hasFlag(flags, FLAG_28);
+             join_request = hasFlag(flags, FLAG_29);
+             forum = hasFlag(flags, FLAG_30);
+@@ -41195,7 +41195,7 @@
+             call_not_empty = hasFlag(flags, FLAG_24);
+             fake = hasFlag(flags, FLAG_25);
+             gigagroup = hasFlag(flags, FLAG_26);
+-            noforwards = hasFlag(flags, FLAG_27);
++            noforwards = hasFlag(flags, FLAG_27) && !org.telegram.messenger.PorGramConfig.bypassNoForwards();
+             join_to_send = hasFlag(flags, FLAG_28);
+             join_request = hasFlag(flags, FLAG_29);
+             forum = hasFlag(flags, FLAG_30);
+@@ -41378,7 +41378,7 @@
+             call_not_empty = hasFlag(flags, FLAG_24);
+             fake = hasFlag(flags, FLAG_25);
+             gigagroup = hasFlag(flags, FLAG_26);
+-            noforwards = hasFlag(flags, FLAG_27);
++            noforwards = hasFlag(flags, FLAG_27) && !org.telegram.messenger.PorGramConfig.bypassNoForwards();
+             join_to_send = hasFlag(flags, FLAG_28);
+             join_request = hasFlag(flags, FLAG_29);
+             forum = hasFlag(flags, FLAG_30);
+@@ -41549,7 +41549,7 @@
+             call_not_empty = hasFlag(flags, FLAG_24);
+             fake = hasFlag(flags, FLAG_25);
+             gigagroup = hasFlag(flags, FLAG_26);
+-            noforwards = hasFlag(flags, FLAG_27);
++            noforwards = hasFlag(flags, FLAG_27) && !org.telegram.messenger.PorGramConfig.bypassNoForwards();
+             join_to_send = hasFlag(flags, FLAG_28);
+             join_request = hasFlag(flags, FLAG_29);
+             forum = hasFlag(flags, FLAG_30);
+@@ -41712,7 +41712,7 @@
+             call_not_empty = hasFlag(flags, FLAG_24);
+             fake = hasFlag(flags, FLAG_25);
+             gigagroup = hasFlag(flags, FLAG_26);
+-            noforwards = hasFlag(flags, FLAG_27);
++            noforwards = hasFlag(flags, FLAG_27) && !org.telegram.messenger.PorGramConfig.bypassNoForwards();
+             join_to_send = hasFlag(flags, FLAG_28);
+             join_request = hasFlag(flags, FLAG_29);
+             forum = hasFlag(flags, FLAG_30);
+@@ -41869,7 +41869,7 @@
+             call_not_empty = hasFlag(flags, FLAG_24);
+             fake = hasFlag(flags, FLAG_25);
+             gigagroup = hasFlag(flags, FLAG_26);
+-            noforwards = hasFlag(flags, FLAG_27);
++            noforwards = hasFlag(flags, FLAG_27) && !org.telegram.messenger.PorGramConfig.bypassNoForwards();
+             join_to_send = hasFlag(flags, FLAG_28);
+             join_request = hasFlag(flags, FLAG_29);
+             forum = hasFlag(flags, FLAG_30);
+@@ -42018,7 +42018,7 @@
+             call_not_empty = hasFlag(flags, FLAG_24);
+             fake = hasFlag(flags, FLAG_25);
+             gigagroup = hasFlag(flags, FLAG_26);
+-            noforwards = hasFlag(flags, FLAG_27);
++            noforwards = hasFlag(flags, FLAG_27) && !org.telegram.messenger.PorGramConfig.bypassNoForwards();
+             join_to_send = hasFlag(flags, FLAG_28);
+             join_request = hasFlag(flags, FLAG_29);
+             forum = hasFlag(flags, FLAG_30);
+@@ -42149,7 +42149,7 @@
+             call_not_empty = hasFlag(flags, FLAG_24);
+             fake = hasFlag(flags, FLAG_25);
+             gigagroup = hasFlag(flags, FLAG_26);
+-            noforwards = hasFlag(flags, FLAG_27);
++            noforwards = hasFlag(flags, FLAG_27) && !org.telegram.messenger.PorGramConfig.bypassNoForwards();
+             join_to_send = hasFlag(flags, FLAG_28);
+             join_request = hasFlag(flags, FLAG_29);
+             forum = hasFlag(flags, FLAG_30);
+@@ -42291,7 +42291,7 @@
+             call_not_empty = hasFlag(flags, FLAG_24);
+             fake = hasFlag(flags, FLAG_25);
+             gigagroup = hasFlag(flags, FLAG_26);
+-            noforwards = hasFlag(flags, FLAG_27);
++            noforwards = hasFlag(flags, FLAG_27) && !org.telegram.messenger.PorGramConfig.bypassNoForwards();
+             join_to_send = hasFlag(flags, FLAG_28);
+             join_request = hasFlag(flags, FLAG_29);
+             forum = hasFlag(flags, FLAG_30);
+@@ -42429,7 +42429,7 @@
+             call_not_empty = hasFlag(flags, FLAG_24);
+             fake = hasFlag(flags, FLAG_25);
+             gigagroup = hasFlag(flags, FLAG_26);
+-            noforwards = hasFlag(flags, FLAG_27);
++            noforwards = hasFlag(flags, FLAG_27) && !org.telegram.messenger.PorGramConfig.bypassNoForwards();
+             join_to_send = hasFlag(flags, FLAG_28);
+             join_request = hasFlag(flags, FLAG_29);
+             forum = hasFlag(flags, FLAG_30);
+@@ -42544,7 +42544,7 @@
+             call_not_empty = hasFlag(flags, FLAG_24);
+             fake = hasFlag(flags, FLAG_25);
+             gigagroup = hasFlag(flags, FLAG_26);
+-            noforwards = hasFlag(flags, FLAG_27);
++            noforwards = hasFlag(flags, FLAG_27) && !org.telegram.messenger.PorGramConfig.bypassNoForwards();
+             join_to_send = hasFlag(flags, FLAG_28);
+             join_request = hasFlag(flags, FLAG_29);
+             forum = hasFlag(flags, FLAG_30);
+@@ -45811,7 +45811,7 @@
+             bot_can_manage_emoji_status = hasFlag(flags2, FLAG_10);
+             display_gifts_button = hasFlag(flags2, FLAG_16);
+             noforwards_my_enabled = hasFlag(flags2, FLAG_23);
+-            noforwards_peer_enabled = hasFlag(flags2, FLAG_24);
++            noforwards_peer_enabled = hasFlag(flags2, FLAG_24) && !org.telegram.messenger.PorGramConfig.bypassNoForwards();
+             unofficial_security_risk = hasFlag(flags2, FLAG_26);
+             id = stream.readInt64(exception);
+             if (hasFlag(flags, FLAG_1)) {
+@@ -46111,7 +46111,7 @@
+             bot_can_manage_emoji_status = hasFlag(flags2, FLAG_10);
+             display_gifts_button = hasFlag(flags2, FLAG_16);
+             noforwards_my_enabled = hasFlag(flags2, FLAG_23);
+-            noforwards_peer_enabled = hasFlag(flags2, FLAG_24);
++            noforwards_peer_enabled = hasFlag(flags2, FLAG_24) && !org.telegram.messenger.PorGramConfig.bypassNoForwards();
+             unofficial_security_risk = hasFlag(flags2, FLAG_26);
+             id = stream.readInt64(exception);
+             if (hasFlag(flags, FLAG_1)) {
+@@ -46381,7 +46381,7 @@
+             bot_can_manage_emoji_status = hasFlag(flags2, FLAG_10);
+             display_gifts_button = hasFlag(flags2, FLAG_16);
+             noforwards_my_enabled = hasFlag(flags2, FLAG_23);
+-            noforwards_peer_enabled = hasFlag(flags2, FLAG_24);
++            noforwards_peer_enabled = hasFlag(flags2, FLAG_24) && !org.telegram.messenger.PorGramConfig.bypassNoForwards();
+             unofficial_security_risk = hasFlag(flags2, FLAG_26);
+             id = stream.readInt64(exception);
+             if (hasFlag(flags, FLAG_1)) {
+@@ -46644,7 +46644,7 @@
+             bot_can_manage_emoji_status = hasFlag(flags2, FLAG_10);
+             display_gifts_button = hasFlag(flags2, FLAG_16);
+             noforwards_my_enabled = hasFlag(flags2, FLAG_23);
+-            noforwards_peer_enabled = hasFlag(flags2, FLAG_24);
++            noforwards_peer_enabled = hasFlag(flags2, FLAG_24) && !org.telegram.messenger.PorGramConfig.bypassNoForwards();
+             id = stream.readInt64(exception);
+             if (hasFlag(flags, FLAG_1)) {
+                 about = stream.readString(exception);
+@@ -60715,7 +60715,7 @@
+             legacy = hasFlag(flags, FLAG_19);
+             edit_hide = hasFlag(flags, FLAG_21);
+             pinned = hasFlag(flags, FLAG_24);
+-            noforwards = hasFlag(flags, FLAG_26);
++            noforwards = hasFlag(flags, FLAG_26) && !org.telegram.messenger.PorGramConfig.bypassNoForwards();
+             invert_media = hasFlag(flags, FLAG_27);
+             flags2 = stream.readInt32(exception);
+             offline = hasFlag(flags2, FLAG_1);
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java
---- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java	2026-12-11 09:44:17.681621326 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java	2026-12-11 09:44:17.682924274 +0000
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java	2026-12-11 19:33:41.866450098 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java	2026-12-11 19:33:41.867968405 +0000
 @@ -15726,6 +15726,9 @@
              }
          }
@@ -421,17 +690,18 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.ja
              timeString = formatString(R.string.ScheduledTimeApprox, timeString);
          }
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
---- a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java	2026-12-11 09:44:17.661764732 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java	2026-12-11 09:44:17.663307507 +0000
-@@ -1298,6 +1298,7 @@
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java	2026-12-11 19:33:41.839968404 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java	2026-12-11 19:33:41.844118916 +0000
+@@ -1298,6 +1298,8 @@
      public final static int OPTION_SUGGESTION_ADD_OFFER = 114;
  
      public final static int OPTION_VIEW_STATISTICS = 115;
 +    public final static int OPTION_PORGRAM_EDIT_HISTORY = 9001;
++    public final static int OPTION_PORGRAM_SELECT = 9002;
      public final static int OPTION_WELCOME_REVERT = 116;
      public final static int OPTION_SEND_MONEY = 117;
      public final static int OPTION_STOP_LIVE_LOCATION = 118;
-@@ -2964,6 +2965,7 @@
+@@ -2964,6 +2966,7 @@
              .add(NotificationCenter.didLoadSendAsPeers)
              .add(NotificationCenter.closeChatActivity)
              .add(NotificationCenter.messagesDeleted)
@@ -439,7 +709,16 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMes
              .add(NotificationCenter.historyCleared)
              .add(NotificationCenter.messageReceivedByServer)
              .add(NotificationCenter.messageReceivedByAck)
-@@ -23634,6 +23636,8 @@
+@@ -8883,7 +8886,7 @@
+         chatScrollHelper.setAnimationCallback(chatScrollHelperCallback);
+ 
+         flagSecure = new FlagSecureReason(getParentActivity().getWindow(), () ->
+-            currentEncryptedChat != null ||
++            (currentEncryptedChat != null && !org.telegram.messenger.PorGramConfig.allowSecretScreenshots()) ||
+             isPeerNoForwards()
+         );
+ 
+@@ -23634,6 +23637,8 @@
              if (updated && chatAdapter != null) {
                  chatAdapter.notifyDataSetChanged(false);
              }
@@ -448,10 +727,31 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMes
          } else if (id == NotificationCenter.messagesDeleted) {
              boolean scheduled = (Boolean) args[2];
              if (scheduled != (chatMode == MODE_SCHEDULED)) {
-@@ -35671,6 +35675,23 @@
+@@ -35671,6 +35676,44 @@
                  getMediaDataController().addRecentSticker(MediaDataController.TYPE_FAVE, selectedObject, selectedObject.getDocument(), (int) (System.currentTimeMillis() / 1000), true);
                  break;
              }
++            case OPTION_PORGRAM_SELECT: {
++                final MessageObject selectTarget = selectedObject;
++                View selectCell = null;
++                if (selectTarget != null && chatListView != null) {
++                    for (int i = 0; i < chatListView.getChildCount(); i++) {
++                        View child = chatListView.getChildAt(i);
++                        if (child instanceof ChatMessageCell) {
++                            MessageObject childMessage = ((ChatMessageCell) child).getMessageObject();
++                            if (childMessage != null && childMessage.getId() == selectTarget.getId() && childMessage.getDialogId() == selectTarget.getDialogId()) {
++                                selectCell = child;
++                                break;
++                            }
++                        }
++                    }
++                }
++                if (selectCell != null) {
++                    final View cellToSelect = selectCell;
++                    AndroidUtilities.runOnUIThread(() -> createMenu(cellToSelect, true, true, 0, 0, false), 50);
++                }
++                break;
++            }
 +            case OPTION_PORGRAM_EDIT_HISTORY: {
 +                final ArrayList<org.telegram.messenger.PorGramMessagesStore.Edit> edits = org.telegram.messenger.PorGramMessagesStore.get().getEdits(currentAccount, selectedObject.getDialogId(), selectedObject.getId());
 +                final StringBuilder sb = new StringBuilder();
@@ -472,7 +772,7 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMes
              case OPTION_COPY_LINK: {
                  TLRPC.TL_channels_exportMessageLink req = new TLRPC.TL_channels_exportMessageLink();
                  if (selectedObject == replyingMessageObject && isComments) {
-@@ -47450,6 +47471,11 @@
+@@ -47450,6 +47493,11 @@
                      options.add(OPTION_COPY);
                      icons.add(R.drawable.msg_copy);
                  }
@@ -484,7 +784,7 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMes
                  if (!isThreadChat() && chatMode != MODE_SCHEDULED && currentChat != null && primaryMessage != null && (currentChat.has_link || primaryMessage.hasReplies()) && currentChat.megagroup && primaryMessage.canViewThread()) {
                      if (primaryMessage.hasReplies()) {
                          items.add(LocaleController.formatPluralString("ViewReplies", primaryMessage.getRepliesCount()));
-@@ -47778,6 +47804,11 @@
+@@ -47778,6 +47826,11 @@
                      options.add(OPTION_COPY);
                      icons.add(R.drawable.msg_copy);
                  }
@@ -496,9 +796,22 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMes
                  if (!isThreadChat() && chatMode != MODE_SCHEDULED && currentChat != null && primaryMessage != null && (currentChat.has_link || primaryMessage.hasReplies()) && currentChat.megagroup && primaryMessage.canViewThread()) {
                      if (primaryMessage.hasReplies()) {
                          items.add(LocaleController.formatPluralString("ViewReplies", primaryMessage.getRepliesCount()));
+@@ -47882,6 +47935,12 @@
+             options.add(OPTION_WELCOME_REVERT);
+             icons.add(R.drawable.outline_revert_24);
+         }
++
++        if (!isEphemeral && chatMode != MODE_SCHEDULED && !isInsideContainer && !options.isEmpty()) {
++            items.add("Выбрать несколько");
++            options.add(OPTION_PORGRAM_SELECT);
++            icons.add(R.drawable.msg_select);
++        }
+     }
+ 
+     private boolean showWelcomeMessageRevertOption(MessageObject messageObject) {
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/EmojiAnimationsOverlay.java b/TMessagesProj/src/main/java/org/telegram/ui/EmojiAnimationsOverlay.java
---- a/TMessagesProj/src/main/java/org/telegram/ui/EmojiAnimationsOverlay.java	2026-12-11 09:44:17.677040115 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/EmojiAnimationsOverlay.java	2026-12-11 09:44:17.677979118 +0000
+--- a/TMessagesProj/src/main/java/org/telegram/ui/EmojiAnimationsOverlay.java	2026-12-11 19:33:41.859968405 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/EmojiAnimationsOverlay.java	2026-12-11 19:33:41.861915992 +0000
 @@ -907,6 +907,10 @@
          }
          interaction.interaction.data = jsonObject.toString();
@@ -510,10 +823,22 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/EmojiAnimationsOverlay.j
          TLRPC.TL_messages_setTyping req = new TLRPC.TL_messages_setTyping();
          if (threadMsgId != 0) {
              req.top_msg_id = (int) threadMsgId;
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java b/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java	2026-12-11 19:33:41.880073308 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java	2026-12-11 19:33:41.882667978 +0000
+@@ -17579,7 +17579,7 @@
+                 WindowManager.LayoutParams.FLAG_LAYOUT_INSET_DECOR |
+                 WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM |
+                 WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS;
+-            if (chatActivity != null && chatActivity.getCurrentEncryptedChat() != null ||
++            if (chatActivity != null && chatActivity.getCurrentEncryptedChat() != null && !org.telegram.messenger.PorGramConfig.allowSecretScreenshots() ||
+                 avatarsDialogId != 0 && MessagesController.getInstance(currentAccount).isPeerNoForwards(avatarsDialogId) ||
+                 messageObject != null && (MessagesController.getInstance(currentAccount).isPeerNoForwards(messageObject.getDialogId()) ||
+                 (messageObject.messageOwner != null && messageObject.messageOwner.noforwards)) || messageObject != null && messageObject.hasRevealedExtendedMedia() ||
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramAboutActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/PorGramAboutActivity.java
 --- a/TMessagesProj/src/main/java/org/telegram/ui/PorGramAboutActivity.java	1970-01-01 00:00:00.000000000 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramAboutActivity.java	2026-12-11 09:44:17.699541227 +0000
-@@ -0,0 +1,67 @@
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramAboutActivity.java	2026-12-11 19:33:41.920483989 +0000
+@@ -0,0 +1,68 @@
 +package org.telegram.ui;
 +
 +import android.view.View;
@@ -558,12 +883,13 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramAboutActivity.jav
 +            "• Функции AyuGram\n" +
 +            "• Режим призрака — не отправляется статус «в сети» и отметка о прочтении\n" +
 +            "• Скриншоты в секретных чатах\n" +
++            "• Пересылка и сохранение в защищённых чатах\n" +
 +            "• Сохранение удалённых сообщений\n" +
 +            "• Отдельный раздел настроек мода\n" +
 +            "• Новые функции добавляются с каждой версией"));
 +
 +        items.add(UItem.asHeader(ID_HEADER_AUTHORS, "Участники создания"));
-+        items.add(UItem.asButton(ID_AUTHOR, R.drawable.settings_features, "@Voronenochek", "Автор мода"));
++        items.add(UItem.asButton(ID_AUTHOR, R.drawable.settings_features, "@Voronchernobyl", "Автор мода"));
 +        items.add(UItem.asShadow(ID_AUTHORS_TEXT,
 +            "PorGram основан на открытом исходном коде Telegram для Android (GPL v2+). " +
 +            "Это неофициальный клиент, не связанный с Telegram FZ-LLC."));
@@ -572,7 +898,56 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramAboutActivity.jav
 +    @Override
 +    protected void onClick(UItem item, View view, int position, float x, float y) {
 +        if (item.id == ID_AUTHOR) {
-+            Browser.openUrl(getContext(), "https://t.me/Voronenochek");
++            Browser.openUrl(getContext(), "https://t.me/Voronchernobyl");
++        }
++    }
++
++    @Override
++    protected boolean onLongClick(UItem item, View view, int position, float x, float y) {
++        return false;
++    }
++}
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramAppearanceActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/PorGramAppearanceActivity.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/PorGramAppearanceActivity.java	1970-01-01 00:00:00.000000000 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramAppearanceActivity.java	2026-12-11 19:33:41.917630701 +0000
+@@ -0,0 +1,45 @@
++package org.telegram.ui;
++
++import android.view.View;
++
++import org.telegram.messenger.PorGramConfig;
++import org.telegram.ui.Components.UItem;
++import org.telegram.ui.Components.UniversalAdapter;
++import org.telegram.ui.Components.UniversalFragment;
++
++import java.util.ArrayList;
++
++/**
++ * "Внешний вид": liquid glass options.
++ */
++public class PorGramAppearanceActivity extends UniversalFragment {
++
++    private static final int ID_GLASS = 1, ID_HEADER = 10, ID_INFO = 11;
++
++    @Override
++    protected CharSequence getTitle() {
++        return "Внешний вид";
++    }
++
++    @Override
++    protected void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
++        items.add(UItem.asHeader(ID_HEADER, "Стекло"));
++        items.add(UItem.asButtonCheck(ID_GLASS, "Принудительно включить стекло и размытие",
++            "Включает эффект Liquid Glass и размытие фона на любом устройстве, даже если Telegram отключил их из-за производительности. Стекло работает на Android 13 и выше, размытие — на Android 12 и выше.")
++            .setChecked(PorGramConfig.forceGlass()));
++        items.add(UItem.asShadow(ID_INFO, "На слабых телефонах интерфейс может работать медленнее. Если так, выключите переключатель. Часть экранов применит настройку после перезахода в чат."));
++    }
++
++    @Override
++    protected void onClick(UItem item, View view, int position, float x, float y) {
++        if (item.id == ID_GLASS) {
++            PorGramConfig.set(PorGramConfig.KEY_FORCE_GLASS, !PorGramConfig.forceGlass());
++            listView.adapter.update(true);
 +        }
 +    }
 +
@@ -583,7 +958,7 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramAboutActivity.jav
 +}
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramGhostActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/PorGramGhostActivity.java
 --- a/TMessagesProj/src/main/java/org/telegram/ui/PorGramGhostActivity.java	1970-01-01 00:00:00.000000000 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramGhostActivity.java	2026-12-11 09:44:17.694369103 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramGhostActivity.java	2026-12-11 19:33:41.908396044 +0000
 @@ -0,0 +1,68 @@
 +package org.telegram.ui;
 +
@@ -653,9 +1028,65 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramGhostActivity.jav
 +        return false;
 +    }
 +}
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramRestrictionsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/PorGramRestrictionsActivity.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/PorGramRestrictionsActivity.java	1970-01-01 00:00:00.000000000 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramRestrictionsActivity.java	2026-12-11 19:33:41.914679829 +0000
+@@ -0,0 +1,52 @@
++package org.telegram.ui;
++
++import android.view.View;
++
++import org.telegram.messenger.PorGramConfig;
++import org.telegram.ui.Components.UItem;
++import org.telegram.ui.Components.UniversalAdapter;
++import org.telegram.ui.Components.UniversalFragment;
++
++import java.util.ArrayList;
++
++/**
++ * "Ограничения чатов": screenshots in secret chats and chats with restricted saving.
++ */
++public class PorGramRestrictionsActivity extends UniversalFragment {
++
++    private static final int ID_SECRET = 1, ID_NOFORWARDS = 2, ID_HEADER = 10, ID_INFO = 11;
++
++    @Override
++    protected CharSequence getTitle() {
++        return "Ограничения чатов";
++    }
++
++    @Override
++    protected void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
++        items.add(UItem.asHeader(ID_HEADER, "Снять ограничения"));
++        items.add(UItem.asButtonCheck(ID_SECRET, "Скриншоты в секретных чатах",
++            "Разрешает делать скриншоты и запись экрана в секретных чатах. Собеседник по-прежнему получит служебное сообщение о скриншоте.")
++            .setChecked(PorGramConfig.allowSecretScreenshots()));
++        items.add(UItem.asButtonCheck(ID_NOFORWARDS, "Пересылка, копирование и сохранение",
++            "Если в чате или канале запрещено сохранять содержимое, можно пересылать, копировать, сохранять и делать скриншоты. Работает для новых загруженных сообщений: после включения откройте чат заново.")
++            .setChecked(PorGramConfig.bypassNoForwards()));
++        items.add(UItem.asShadow(ID_INFO, "Эти ограничения задал собеседник или владелец чата. Относитесь к чужому содержимому с уважением."));
++    }
++
++    @Override
++    protected void onClick(UItem item, View view, int position, float x, float y) {
++        if (item.id == ID_SECRET) {
++            PorGramConfig.set(PorGramConfig.KEY_SECRET_SCREENSHOTS, !PorGramConfig.allowSecretScreenshots());
++        } else if (item.id == ID_NOFORWARDS) {
++            PorGramConfig.set(PorGramConfig.KEY_BYPASS_NOFORWARDS, !PorGramConfig.bypassNoForwards());
++        } else {
++            return;
++        }
++        listView.adapter.update(true);
++    }
++
++    @Override
++    protected boolean onLongClick(UItem item, View view, int position, float x, float y) {
++        return false;
++    }
++}
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramSavingActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/PorGramSavingActivity.java
 --- a/TMessagesProj/src/main/java/org/telegram/ui/PorGramSavingActivity.java	1970-01-01 00:00:00.000000000 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramSavingActivity.java	2026-12-11 09:44:17.696996693 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramSavingActivity.java	2026-12-11 19:33:41.911331630 +0000
 @@ -0,0 +1,52 @@
 +package org.telegram.ui;
 +
@@ -711,8 +1142,8 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramSavingActivity.ja
 +}
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramSettingsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/PorGramSettingsActivity.java
 --- a/TMessagesProj/src/main/java/org/telegram/ui/PorGramSettingsActivity.java	1970-01-01 00:00:00.000000000 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramSettingsActivity.java	2026-12-11 09:44:17.691659875 +0000
-@@ -0,0 +1,54 @@
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramSettingsActivity.java	2026-12-11 19:33:41.905569160 +0000
+@@ -0,0 +1,61 @@
 +package org.telegram.ui;
 +
 +import android.view.View;
@@ -729,7 +1160,7 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramSettingsActivity.
 + */
 +public class PorGramSettingsActivity extends UniversalFragment {
 +
-+    private static final int ID_GHOST = 1, ID_SAVING = 2, ID_INFO = 3, ID_HEADER = 4;
++    private static final int ID_GHOST = 1, ID_SAVING = 2, ID_INFO = 3, ID_HEADER = 4, ID_RESTRICT = 5, ID_LOOK = 6;
 +
 +    @Override
 +    protected CharSequence getTitle() {
@@ -750,6 +1181,9 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramSettingsActivity.
 +        items.add(UItem.asButton(ID_GHOST, "Режим призрака", PorGramConfig.isGhostEnabled() ? "Вкл" : "Выкл"));
 +        items.add(UItem.asButton(ID_SAVING, "Удалённые сообщения",
 +            (PorGramConfig.saveDeleted() || PorGramConfig.saveEdits()) ? "Вкл" : "Выкл"));
++        items.add(UItem.asButton(ID_RESTRICT, "Ограничения чатов",
++            (PorGramConfig.allowSecretScreenshots() || PorGramConfig.bypassNoForwards()) ? "Вкл" : "Выкл"));
++        items.add(UItem.asButton(ID_LOOK, "Внешний вид", PorGramConfig.forceGlass() ? "Стекло" : "Выкл"));
 +        items.add(UItem.asShadow(ID_INFO, "Настройки применяются сразу, перезапуск не нужен."));
 +    }
 +
@@ -759,6 +1193,10 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramSettingsActivity.
 +            presentFragment(new PorGramGhostActivity());
 +        } else if (item.id == ID_SAVING) {
 +            presentFragment(new PorGramSavingActivity());
++        } else if (item.id == ID_RESTRICT) {
++            presentFragment(new PorGramRestrictionsActivity());
++        } else if (item.id == ID_LOOK) {
++            presentFragment(new PorGramAppearanceActivity());
 +        }
 +    }
 +
@@ -767,9 +1205,21 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramSettingsActivity.
 +        return false;
 +    }
 +}
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java	2026-12-11 19:33:41.873469868 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java	2026-12-11 19:33:41.875832762 +0000
+@@ -2965,7 +2965,7 @@
+             flagSecure = null;
+         }
+         if (layout != null && layout.getParentActivity() != null) {
+-            flagSecure = new FlagSecureReason(layout.getParentActivity().getWindow(), () -> currentEncryptedChat != null || isPeerNoForwards());
++            flagSecure = new FlagSecureReason(layout.getParentActivity().getWindow(), () -> (currentEncryptedChat != null && !org.telegram.messenger.PorGramConfig.allowSecretScreenshots()) || isPeerNoForwards());
+         }
+     }
+ 
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java
---- a/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java	2026-12-11 09:44:17.667628356 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java	2026-12-11 09:44:17.668654380 +0000
+--- a/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java	2026-12-11 19:33:41.850044549 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java	2026-12-11 19:33:41.851093384 +0000
 @@ -794,6 +794,11 @@
              items.add(UItem.asShadow(null));
          }
@@ -796,8 +1246,8 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java b/
                  presentSettingFragment(new UserInfoActivity());
                  break;
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/Stories/StoriesController.java b/TMessagesProj/src/main/java/org/telegram/ui/Stories/StoriesController.java
---- a/TMessagesProj/src/main/java/org/telegram/ui/Stories/StoriesController.java	2026-12-11 09:44:17.672208363 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/Stories/StoriesController.java	2026-12-11 09:44:17.673195477 +0000
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Stories/StoriesController.java	2026-12-11 19:33:41.855515203 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Stories/StoriesController.java	2026-12-11 19:33:41.856790718 +0000
 @@ -1342,10 +1342,12 @@
              if (!profile) {
                  storiesStorage.updateMaxReadId(dialogId, newReadId);

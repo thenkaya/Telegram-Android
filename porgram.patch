@@ -997,8 +997,8 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/Components/ScrimOptions.
 --- a/TMessagesProj/src/main/java/org/telegram/ui/Components/ScrimOptions.java	2026-12-12 09:14:11.478262132 +0000
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/ScrimOptions.java	2026-12-12 09:14:11.481165144 +0000
 @@ -364,7 +364,7 @@
-              bitmap.recycle();
-             bitmaps.run(bitmapBg, bitmapOptions);
+            bitmap.recycle();
+            bitmaps.run(bitmapBg, bitmapOptions);
 -        }, 15);
 +        }, org.telegram.messenger.PorGramConfig.menuBlurAmount());
      }

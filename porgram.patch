@@ -1,6 +1,18 @@
+diff -ruN a/TMessagesProj/jni/tgnet/Defines.h b/TMessagesProj/jni/tgnet/Defines.h
+--- a/TMessagesProj/jni/tgnet/Defines.h	2026-12-12 19:27:53.274698098 +0000
++++ b/TMessagesProj/jni/tgnet/Defines.h	2026-12-12 19:27:53.276308297 +0000
+@@ -28,7 +28,7 @@
+ #define DOWNLOAD_CONNECTIONS_COUNT 8
+ #define UPLOAD_CONNECTIONS_COUNT 8
+ #define CONNECTION_BACKGROUND_KEEP_TIME 10000
+-#define MAX_ACCOUNT_COUNT 5
++#define MAX_ACCOUNT_COUNT 16
+ #define USE_DELEGATE_HOST_RESOLVE
+ 
+ #define USE_IPV4_ONLY 0
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/LiteMode.java b/TMessagesProj/src/main/java/org/telegram/messenger/LiteMode.java
---- a/TMessagesProj/src/main/java/org/telegram/messenger/LiteMode.java	2026-12-12 09:14:11.393648725 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/messenger/LiteMode.java	2026-12-12 09:14:11.394262129 +0000
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/LiteMode.java	2026-12-12 19:27:51.317213012 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/LiteMode.java	2026-12-12 19:27:51.318463774 +0000
 @@ -210,6 +210,9 @@
      }
  
@@ -12,8 +24,8 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/LiteMode.java b/T
              // always enabled for tablets
              return true;
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java
---- a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java	2026-12-12 09:14:11.379857473 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java	2026-12-12 09:14:11.382262129 +0000
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java	2026-12-12 19:27:51.301889781 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java	2026-12-12 19:27:51.305099504 +0000
 @@ -401,6 +401,7 @@
      private int statusRequest;
      private int statusSettingState;
@@ -204,8 +216,8 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesControlle
          LongSparseArray<ArrayList<Integer>> deletedQuickRepliesMessagesFinal = deletedQuickReplyMessages;
          LongSparseArray<ArrayList<Integer>> scheduledDeletedMessagesFinal = scheduledDeletedMessages;
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/NotificationCenter.java b/TMessagesProj/src/main/java/org/telegram/messenger/NotificationCenter.java
---- a/TMessagesProj/src/main/java/org/telegram/messenger/NotificationCenter.java	2026-12-12 09:14:11.388556710 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/messenger/NotificationCenter.java	2026-12-12 09:14:11.389782782 +0000
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/NotificationCenter.java	2026-12-12 19:27:51.311117614 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/NotificationCenter.java	2026-12-12 19:27:51.312811014 +0000
 @@ -393,6 +393,7 @@
      public static final int communityPendingRequestsUpdate = totalEvents++;
      public static final int communitySwitchedCollapsed = totalEvents++;
@@ -214,10 +226,178 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/NotificationCente
  
      public static boolean alreadyLogged;
  
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/NotificationsController.java b/TMessagesProj/src/main/java/org/telegram/messenger/NotificationsController.java
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/NotificationsController.java	2026-12-12 19:27:51.607760145 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/NotificationsController.java	2026-12-12 19:27:51.609412941 +0000
+@@ -1088,6 +1088,11 @@
+     }
+ 
+     public void processNewMessages(ArrayList<MessageObject> messageObjects, boolean isLast, boolean isFcm, CountDownLatch countDownLatch) {
++        try {
++            PorGramAutoReply.onNewMessages(currentAccount, messageObjects);
++        } catch (Throwable e) {
++            FileLog.e(e);
++        }
+         if (BuildVars.LOGS_ENABLED) {
+             FileLog.d("NotificationsController: processNewMessages msgs.size()=" + (messageObjects == null ? "null" : messageObjects.size()) + " isLast=" + isLast + " isFcm=" + isFcm + ")");
+         }
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/PorGramAutoReply.java b/TMessagesProj/src/main/java/org/telegram/messenger/PorGramAutoReply.java
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/PorGramAutoReply.java	1970-01-01 00:00:00.000000000 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/PorGramAutoReply.java	2026-12-12 19:27:53.151290807 +0000
+@@ -0,0 +1,149 @@
++package org.telegram.messenger;
++
++import android.text.TextUtils;
++
++import org.telegram.SQLite.SQLiteCursor;
++import org.telegram.tgnet.ConnectionsManager;
++import org.telegram.tgnet.NativeByteBuffer;
++import org.telegram.tgnet.TLRPC;
++
++import java.util.ArrayList;
++import java.util.Calendar;
++import java.util.HashMap;
++import java.util.HashSet;
++import java.util.Locale;
++
++/**
++ * VeoraGram auto reply ("away"). It answers a private chat at most once per cooldown,
++ * only after the user has been away for a while and only for a person who wrote first.
++ * The answer is a text plus the messages that are pinned in Saved Messages.
++ */
++public class PorGramAutoReply {
++
++    private static final HashMap<String, Long> lastReply = new HashMap<>();
++
++    public static void onNewMessages(final int account, ArrayList<MessageObject> messages) {
++        if (messages == null || messages.isEmpty() || !PorGramConfig.autoReplyEnabled()) {
++            return;
++        }
++        final int now = ConnectionsManager.getInstance(account).getCurrentTime();
++        final long selfId = UserConfig.getInstance(account).getClientUserId();
++        for (int i = 0; i < messages.size(); i++) {
++            MessageObject msg = messages.get(i);
++            if (msg == null || msg.messageOwner == null || msg.isOutOwner() || msg.messageOwner.action != null) {
++                continue;
++            }
++            // only fresh messages: not history that arrived with a sync
++            if (Math.abs(now - msg.messageOwner.date) > 90) {
++                continue;
++            }
++            final long dialogId = msg.getDialogId();
++            if (dialogId <= 0 || dialogId == selfId || dialogId == 777000L || DialogObject.isEncryptedDialog(dialogId)) {
++                continue;
++            }
++            TLRPC.User user = MessagesController.getInstance(account).getUser(dialogId);
++            if (user == null || user.bot || user.self || user.deleted || user.support) {
++                continue;
++            }
++            if (PorGramConfig.autoReplyExcluded().contains(dialogId)) {
++                continue;
++            }
++            if (PorGramConfig.autoReplyContactsOnly() && !user.contact) {
++                continue;
++            }
++            if (PorGramConfig.autoReplySkipMuted() && MessagesController.getInstance(account).isDialogMuted(dialogId, 0)) {
++                continue;
++            }
++            if (!isAway(account) || !inSchedule()) {
++                continue;
++            }
++            final String key = account + "_" + dialogId;
++            final long nowMs = System.currentTimeMillis();
++            Long last = lastReply.get(key);
++            if (last != null && nowMs - last < PorGramConfig.autoReplyCooldownMin() * 60_000L) {
++                continue;
++            }
++            lastReply.put(key, nowMs);
++            sendReply(account, dialogId, user);
++        }
++    }
++
++    /** True once the app has been in the background for longer than the configured delay. */
++    private static boolean isAway(int account) {
++        if (!ApplicationLoader.mainInterfacePaused) {
++            return false;
++        }
++        long pausedAt = ConnectionsManager.getInstance(account).getPauseTime();
++        if (pausedAt == 0) {
++            return false;
++        }
++        return System.currentTimeMillis() - pausedAt >= PorGramConfig.autoReplyDelayMin() * 60_000L;
++    }
++
++    private static boolean inSchedule() {
++        if (!PorGramConfig.autoReplyScheduled()) {
++            return true;
++        }
++        Calendar c = Calendar.getInstance();
++        int minutes = c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE);
++        int from = PorGramConfig.autoReplyFrom();
++        int to = PorGramConfig.autoReplyTo();
++        if (from == to) {
++            return true;
++        }
++        if (from < to) {
++            return minutes >= from && minutes < to;
++        }
++        // the window goes through midnight
++        return minutes >= from || minutes < to;
++    }
++
++    private static void sendReply(final int account, final long dialogId, TLRPC.User user) {
++        String text = PorGramConfig.autoReplyText();
++        if (!TextUtils.isEmpty(text)) {
++            text = text.replace("{имя}", UserObject.getFirstName(user));
++            SendMessagesHelper.getInstance(account).sendMessage(
++                SendMessagesHelper.SendMessageParams.of(text, dialogId, null, null, null, true, null, null, null, true, 0, 0, null, false));
++        }
++        if (PorGramConfig.autoReplyUsePinned()) {
++            sendPinned(account, dialogId);
++        }
++    }
++
++    /** Copies the messages pinned in Saved Messages to the chat as new messages of the user. */
++    private static void sendPinned(final int account, final long dialogId) {
++        final MessagesStorage storage = MessagesStorage.getInstance(account);
++        final long selfId = UserConfig.getInstance(account).getClientUserId();
++        storage.getStorageQueue().postRunnable(() -> {
++            final ArrayList<MessageObject> list = new ArrayList<>();
++            try {
++                ArrayList<Integer> mids = new ArrayList<>();
++                SQLiteCursor cursor = storage.getDatabase().queryFinalized(String.format(Locale.US, "SELECT mid FROM chat_pinned_v2 WHERE uid = %d ORDER BY mid ASC", selfId));
++                while (cursor.next()) {
++                    mids.add(cursor.intValue(0));
++                }
++                cursor.dispose();
++                if (!mids.isEmpty()) {
++                    cursor = storage.getDatabase().queryFinalized(String.format(Locale.US, "SELECT data FROM messages_v2 WHERE uid = %d AND mid IN (%s) ORDER BY mid ASC", selfId, TextUtils.join(",", mids)));
++                    while (cursor.next()) {
++                        NativeByteBuffer data = cursor.byteBufferValue(0);
++                        if (data != null) {
++                            TLRPC.Message message = TLRPC.Message.TLdeserialize(data, data.readInt32(false), false);
++                            data.reuse();
++                            if (message != null) {
++                                message.dialog_id = selfId;
++                                list.add(new MessageObject(account, message, false, false));
++                            }
++                        }
++                    }
++                    cursor.dispose();
++                }
++            } catch (Exception e) {
++                FileLog.e(e);
++            }
++            if (!list.isEmpty()) {
++                AndroidUtilities.runOnUIThread(() -> SendMessagesHelper.getInstance(account).sendMessage(list, dialogId, true, false, true, 0, 0L));
++            }
++        });
++    }
++}
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/PorGramConfig.java b/TMessagesProj/src/main/java/org/telegram/messenger/PorGramConfig.java
 --- a/TMessagesProj/src/main/java/org/telegram/messenger/PorGramConfig.java	1970-01-01 00:00:00.000000000 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/messenger/PorGramConfig.java	2026-12-12 09:14:11.505761388 +0000
-@@ -0,0 +1,211 @@
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/PorGramConfig.java	2026-12-12 19:27:53.154287992 +0000
+@@ -0,0 +1,322 @@
 +package org.telegram.messenger;
 +
 +import android.content.Context;
@@ -346,6 +526,8 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/PorGramConfig.jav
 +    public static final String KEY_SPRING = "spring_buttons";
 +    public static final String KEY_MENU_BLUR = "menu_blur";
 +    public static final String KEY_MENU_LIFT = "menu_lift";
++    public static final String KEY_IOS_MENU = "ios_menu";
++    public static final String KEY_PROFILE_ID = "profile_id";
 +    public static final String KEY_CHAT_CARDS = "chat_cards";
 +    public static final String KEY_CARD_RADIUS = "card_radius";
 +    public static final String KEY_CARD_GAP = "card_gap";
@@ -394,6 +576,15 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/PorGramConfig.jav
 +        return get(KEY_MENU_BLUR, true);
 +    }
 +
++    /** The selected message sits between the reactions and the menu, not under the menu. */
++    public static boolean iosMenu() {
++        return get(KEY_IOS_MENU, true);
++    }
++
++    public static boolean profileId() {
++        return get(KEY_PROFILE_ID, true);
++    }
++
 +    public static boolean menuLift() {
 +        return get(KEY_MENU_LIFT, true);
 +    }
@@ -428,10 +619,110 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/PorGramConfig.jav
 +    public static int cardSideLevel() {
 +        return Math.max(0, Math.min(SIDE_DP.length - 1, getInt(KEY_CARD_SIDE, 1)));
 +    }
++
++    // ----- media -----
++    public static final String KEY_MUTED_AS_VIDEO = "muted_as_video";
++
++    /** A video sent without sound stays a regular video, not a GIF. */
++    public static boolean mutedAsVideo() {
++        return get(KEY_MUTED_AS_VIDEO, true);
++    }
++
++    // ----- auto reply ("away") -----
++    public static final String KEY_AR_ENABLED = "ar_enabled";
++    public static final String KEY_AR_TEXT = "ar_text";
++    public static final String KEY_AR_PINNED = "ar_pinned";
++    public static final String KEY_AR_DELAY = "ar_delay_min";
++    public static final String KEY_AR_COOLDOWN = "ar_cooldown_min";
++    public static final String KEY_AR_SCHEDULE = "ar_schedule";
++    public static final String KEY_AR_FROM = "ar_from";
++    public static final String KEY_AR_TO = "ar_to";
++    public static final String KEY_AR_CONTACTS = "ar_contacts_only";
++    public static final String KEY_AR_MUTED = "ar_skip_muted";
++    public static final String KEY_AR_EXCLUDED = "ar_excluded";
++
++    public static final int[] AR_DELAY_OPTIONS = {0, 1, 3, 5, 10, 15, 30};
++    public static final int[] AR_COOLDOWN_OPTIONS = {1, 5, 10, 15, 30, 60, 180};
++
++    public static String getString(String key, String def) {
++        return prefs().getString(key, def);
++    }
++
++    public static void setString(String key, String value) {
++        prefs().edit().putString(key, value).apply();
++    }
++
++    public static boolean autoReplyEnabled() {
++        return get(KEY_AR_ENABLED, false);
++    }
++
++    public static String autoReplyText() {
++        return getString(KEY_AR_TEXT, "Сейчас меня нет на месте. Отвечу, как только смогу.");
++    }
++
++    public static boolean autoReplyUsePinned() {
++        return get(KEY_AR_PINNED, true);
++    }
++
++    /** Minutes without activity before the auto reply starts working. */
++    public static int autoReplyDelayMin() {
++        return getInt(KEY_AR_DELAY, 3);
++    }
++
++    /** Minutes during which one chat is not answered again. */
++    public static int autoReplyCooldownMin() {
++        return getInt(KEY_AR_COOLDOWN, 5);
++    }
++
++    public static boolean autoReplyScheduled() {
++        return get(KEY_AR_SCHEDULE, false);
++    }
++
++    /** Minutes since midnight. */
++    public static int autoReplyFrom() {
++        return getInt(KEY_AR_FROM, 22 * 60);
++    }
++
++    public static int autoReplyTo() {
++        return getInt(KEY_AR_TO, 8 * 60);
++    }
++
++    public static boolean autoReplyContactsOnly() {
++        return get(KEY_AR_CONTACTS, false);
++    }
++
++    public static boolean autoReplySkipMuted() {
++        return get(KEY_AR_MUTED, true);
++    }
++
++    public static java.util.HashSet<Long> autoReplyExcluded() {
++        java.util.HashSet<Long> set = new java.util.HashSet<>();
++        String raw = getString(KEY_AR_EXCLUDED, "");
++        if (raw != null && !raw.isEmpty()) {
++            for (String part : raw.split(",")) {
++                try {
++                    set.add(Long.parseLong(part.trim()));
++                } catch (Exception ignore) {
++                }
++            }
++        }
++        return set;
++    }
++
++    public static void setAutoReplyExcluded(java.util.Collection<Long> ids) {
++        StringBuilder sb = new StringBuilder();
++        for (Long id : ids) {
++            if (sb.length() > 0) {
++                sb.append(',');
++            }
++            sb.append(id);
++        }
++        setString(KEY_AR_EXCLUDED, sb.toString());
++    }
 +}
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/PorGramMessagesStore.java b/TMessagesProj/src/main/java/org/telegram/messenger/PorGramMessagesStore.java
 --- a/TMessagesProj/src/main/java/org/telegram/messenger/PorGramMessagesStore.java	1970-01-01 00:00:00.000000000 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/messenger/PorGramMessagesStore.java	2026-12-12 09:14:11.508419978 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/PorGramMessagesStore.java	2026-12-12 19:27:53.157387394 +0000
 @@ -0,0 +1,145 @@
 +package org.telegram.messenger;
 +
@@ -578,9 +869,104 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/PorGramMessagesSt
 +        return result;
 +    }
 +}
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/PorGramProfileInfo.java b/TMessagesProj/src/main/java/org/telegram/messenger/PorGramProfileInfo.java
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/PorGramProfileInfo.java	1970-01-01 00:00:00.000000000 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/PorGramProfileInfo.java	2026-12-12 19:27:53.161061713 +0000
+@@ -0,0 +1,68 @@
++package org.telegram.messenger;
++
++/**
++ * Profile info that Telegram does not give directly: an estimate of the registration date from the user id.
++ * The estimate is rough: ids grow with time, so the date is placed on a table of known points.
++ */
++public class PorGramProfileInfo {
++
++    // {user id, year, month}: approximate points
++    private static final long[][] POINTS = {
++        {0L, 2013, 8},
++        {7_000_000L, 2013, 12},
++        {16_000_000L, 2014, 2},
++        {45_000_000L, 2014, 5},
++        {63_000_000L, 2014, 10},
++        {101_000_000L, 2015, 3},
++        {125_000_000L, 2015, 10},
++        {150_000_000L, 2016, 1},
++        {185_000_000L, 2016, 6},
++        {300_000_000L, 2017, 4},
++        {500_000_000L, 2018, 2},
++        {800_000_000L, 2019, 6},
++        {1_000_000_000L, 2019, 12},
++        {1_500_000_000L, 2020, 11},
++        {2_000_000_000L, 2021, 3},
++        {5_000_000_000L, 2021, 11},
++        {6_000_000_000L, 2022, 9},
++        {7_000_000_000L, 2023, 9},
++        {8_000_000_000L, 2024, 10},
++    };
++
++    private static final String[] MONTHS = {
++        "январь", "февраль", "март", "апрель", "май", "июнь",
++        "июль", "август", "сентябрь", "октябрь", "ноябрь", "декабрь"
++    };
++
++    /** Month index since year 0 for the estimate, or -1 when it can't be estimated. */
++    private static int estimateMonths(long userId) {
++        if (userId <= 0) {
++            return -1;
++        }
++        long[] last = POINTS[POINTS.length - 1];
++        if (userId >= last[0]) {
++            return (int) (last[1] * 12 + last[2] - 1);
++        }
++        for (int i = 1; i < POINTS.length; i++) {
++            if (userId <= POINTS[i][0]) {
++                long[] a = POINTS[i - 1];
++                long[] b = POINTS[i];
++                double t = (double) (userId - a[0]) / (double) (b[0] - a[0]);
++                double m1 = a[1] * 12 + a[2] - 1;
++                double m2 = b[1] * 12 + b[2] - 1;
++                return (int) Math.round(m1 + (m2 - m1) * t);
++            }
++        }
++        return -1;
++    }
++
++    public static String registrationApprox(long userId) {
++        int months = estimateMonths(userId);
++        if (months < 0) {
++            return "неизвестно";
++        }
++        int year = months / 12;
++        int month = months % 12;
++        return "≈ " + MONTHS[month] + " " + year;
++    }
++}
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java b/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java	2026-12-12 19:27:51.601026319 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java	2026-12-12 19:27:51.603031260 +0000
+@@ -11462,7 +11462,7 @@
+                             if (cover == null && info.coverPhoto != null) {
+                                 cover = new ImageLoader.PhotoSizeFromPhoto(info.coverPhoto);
+                             }
+-                            if (videoEditedInfo != null && videoEditedInfo.muted) {
++                            if (videoEditedInfo != null && videoEditedInfo.muted && !PorGramConfig.mutedAsVideo()) {
+                                 boolean found = false;
+                                 for (int b = 0, N = document.attributes.size(); b < N; b++) {
+                                     if (document.attributes.get(b) instanceof TLRPC.TL_documentAttributeAnimated) {
+@@ -12215,7 +12215,9 @@
+                         document.size = videoEditedInfo.estimatedSize;
+                     } else if (videoEditedInfo != null && videoEditedInfo.needConvert()) {
+                         if (videoEditedInfo.muted) {
+-                            document.attributes.add(new TLRPC.TL_documentAttributeAnimated());
++                            if (!PorGramConfig.mutedAsVideo()) {
++                                document.attributes.add(new TLRPC.TL_documentAttributeAnimated());
++                            }
+                             fillVideoAttribute(videoPath, attributeVideo, videoEditedInfo);
+                             videoEditedInfo.originalWidth = attributeVideo.w;
+                             videoEditedInfo.originalHeight = attributeVideo.h;
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/SharedConfig.java b/TMessagesProj/src/main/java/org/telegram/messenger/SharedConfig.java
---- a/TMessagesProj/src/main/java/org/telegram/messenger/SharedConfig.java	2026-12-12 09:14:11.399398655 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/messenger/SharedConfig.java	2026-12-12 09:14:11.400999018 +0000
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/SharedConfig.java	2026-12-12 19:27:51.322851783 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/SharedConfig.java	2026-12-12 19:27:51.585889791 +0000
 @@ -1732,7 +1732,7 @@
      }
  
@@ -590,15 +976,28 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/SharedConfig.java
      }
  
      public static boolean chatBlurEnabled() {
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/UserConfig.java b/TMessagesProj/src/main/java/org/telegram/messenger/UserConfig.java
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/UserConfig.java	2026-12-12 19:27:51.595080879 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/UserConfig.java	2026-12-12 19:27:51.596549426 +0000
+@@ -25,8 +25,8 @@
+ public class UserConfig extends BaseController {
+ 
+     public static int selectedAccount;
+-    public final static int MAX_ACCOUNT_DEFAULT_COUNT = 3;
+-    public final static int MAX_ACCOUNT_COUNT = 4;
++    public final static int MAX_ACCOUNT_DEFAULT_COUNT = 16;
++    public final static int MAX_ACCOUNT_COUNT = 16;
+ 
+     private final Object sync = new Object();
+     private volatile boolean configLoaded;
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/tgnet/TLRPC.java b/TMessagesProj/src/main/java/org/telegram/tgnet/TLRPC.java
---- a/TMessagesProj/src/main/java/org/telegram/tgnet/TLRPC.java	2026-12-12 09:14:11.494262133 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/tgnet/TLRPC.java	2026-12-12 09:14:11.502262133 +0000
+--- a/TMessagesProj/src/main/java/org/telegram/tgnet/TLRPC.java	2026-12-12 19:27:53.142805555 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/tgnet/TLRPC.java	2026-12-12 19:27:53.147309848 +0000
 @@ -40277,7 +40277,7 @@
              deactivated = hasFlag(flags, FLAG_5);
              call_active = hasFlag(flags, FLAG_23);
              call_not_empty = hasFlag(flags, FLAG_24);
--            noforwards = hasFlag(flags, FLAG_25);
-+            noforwards = hasFlag(flags, FLAG_25) && !org.telegram.messenger.PorGramConfig.bypassNoForwards();
+-            noforwards = hasFlag(flags, FLAG_25);+            noforwards = hasFlag(flags, FLAG_25) && !org.telegram.messenger.PorGramConfig.bypassNoForwards();
              id = stream.readInt64(exception);
              title = stream.readString(exception);
              photo = ChatPhoto.TLdeserialize(stream, stream.readInt32(exception), exception, allowStrippedThumb);
@@ -765,8 +1164,8 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/tgnet/TLRPC.java b/TMessage
              flags2 = stream.readInt32(exception);
              offline = hasFlag(flags2, FLAG_1);
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java
---- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java	2026-12-12 09:14:11.434262130 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java	2026-12-12 09:14:11.437674922 +0000
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java	2026-12-12 19:27:52.377889819 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java	2026-12-12 19:27:52.383761471 +0000
 @@ -15726,6 +15726,9 @@
              }
          }
@@ -778,8 +1177,8 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.ja
              timeString = formatString(R.string.ScheduledTimeApprox, timeString);
          }
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/Cells/DialogCell.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/DialogCell.java
---- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/DialogCell.java	2026-12-12 09:14:11.443173459 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/DialogCell.java	2026-12-12 09:14:11.445086104 +0000
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/DialogCell.java	2026-12-12 19:27:52.390125272 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/DialogCell.java	2026-12-12 19:27:52.392106646 +0000
 @@ -4892,7 +4892,7 @@
              canvas.restore();
          }
@@ -790,9 +1189,17 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/Cells/DialogCell.java b/
              if (fullSeparator || currentDialogFolderId != 0 && archiveHidden && !fullSeparator2 || fullSeparator2 && !archiveHidden) {
                  left = 0;
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
---- a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java	2026-12-12 09:14:11.406313288 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java	2026-12-12 09:14:11.411463515 +0000
-@@ -1298,6 +1298,8 @@
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java	2026-12-12 19:27:51.741889797 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java	2026-12-12 19:27:51.747459434 +0000
+@@ -1079,6 +1079,7 @@
+     public ActionBarPopupWindow scrimPopupWindow;
+     private boolean scrimPopupWindowHideDimOnDismiss = true;
+     private int scrimPopupX, scrimPopupY;
++    private float scrimCellShiftY; // PorGram: the selected message slides between the reactions and the menu
+     private ActionBarMenuSubItem[] scrimPopupWindowItems;
+     private ActionBarMenuSubItem menuDeleteItem;
+     private final Runnable updateDeleteItemRunnable = new Runnable() {
+@@ -1298,6 +1299,8 @@
      public final static int OPTION_SUGGESTION_ADD_OFFER = 114;
  
      public final static int OPTION_VIEW_STATISTICS = 115;
@@ -801,7 +1208,7 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMes
      public final static int OPTION_WELCOME_REVERT = 116;
      public final static int OPTION_SEND_MONEY = 117;
      public final static int OPTION_STOP_LIVE_LOCATION = 118;
-@@ -2964,6 +2966,7 @@
+@@ -2964,6 +2967,7 @@
              .add(NotificationCenter.didLoadSendAsPeers)
              .add(NotificationCenter.closeChatActivity)
              .add(NotificationCenter.messagesDeleted)
@@ -809,7 +1216,7 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMes
              .add(NotificationCenter.historyCleared)
              .add(NotificationCenter.messageReceivedByServer)
              .add(NotificationCenter.messageReceivedByAck)
-@@ -8883,7 +8886,7 @@
+@@ -8883,7 +8887,7 @@
          chatScrollHelper.setAnimationCallback(chatScrollHelperCallback);
  
          flagSecure = new FlagSecureReason(getParentActivity().getWindow(), () ->
@@ -818,10 +1225,12 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMes
              isPeerNoForwards()
          );
  
-@@ -19205,6 +19208,11 @@
+@@ -19204,7 +19208,12 @@
+                                 actionCell.setScrimReaction(scrimViewReaction);
                              }
                              canvas.clipRect(viewClipLeft, viewClipTop, viewClipRight, viewClipBottom);
-                             canvas.translate(chatListView.getLeft() + child.getX(), chatListView.getY() + child.getY());
+-                            canvas.translate(chatListView.getLeft() + child.getX(), chatListView.getY() + child.getY());
++                            canvas.translate(chatListView.getLeft() + child.getX(), chatListView.getY() + child.getY() + (cell != null ? scrimCellShiftY * Math.min(1f, scrimViewProgress) : 0f));
 +                            if (cell != null && org.telegram.messenger.PorGramConfig.menuLift()) {
 +                                // PorGram: the selected message lifts a little while the background blurs
 +                                final float lift = 1f + 0.035f * Math.min(1f, scrimViewProgress);
@@ -830,7 +1239,7 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMes
                              if (cell != null && scrimGroup == null && cell.drawBackgroundInParent()) {
                                  canvas.save();
                                  canvas.translate(0, cell.getPaddingTop());
-@@ -23634,6 +23642,8 @@
+@@ -23634,6 +23643,8 @@
              if (updated && chatAdapter != null) {
                  chatAdapter.notifyDataSetChanged(false);
              }
@@ -839,7 +1248,45 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMes
          } else if (id == NotificationCenter.messagesDeleted) {
              boolean scheduled = (Boolean) args[2];
              if (scheduled != (chatMode == MODE_SCHEDULED)) {
-@@ -34115,7 +34125,7 @@
+@@ -34067,6 +34078,25 @@
+             if (keyboardHeight > AndroidUtilities.dp(20)) {
+                 totalHeight += keyboardHeight;
+             }
++            scrimCellShiftY = 0f;
++            boolean porgramHole = false;
++            int porgramReactionsBlock = 0;
++            if (org.telegram.messenger.PorGramConfig.iosMenu() && v instanceof ChatMessageCell && !isInsideContainer && v.getHeight() > 0) {
++                // PorGram: leave room for the message between the reactions and the menu, so the menu never covers it
++                final int hole = v.getHeight() + dp(10);
++                if (height + hole < totalHeight - dp(16)) {
++                    LinearLayout.LayoutParams porgramMenuParams = (LinearLayout.LayoutParams) popupLayout.getLayoutParams();
++                    porgramMenuParams.topMargin += hole;
++                    popupLayout.setLayoutParams(porgramMenuParams);
++                    scrimPopupContainerLayout.measure(View.MeasureSpec.makeMeasureSpec(AndroidUtilities.dp(1000), View.MeasureSpec.AT_MOST), View.MeasureSpec.makeMeasureSpec(AndroidUtilities.dp(1000), View.MeasureSpec.AT_MOST));
++                    height = scrimPopupContainerLayout.getMeasuredHeight() + AndroidUtilities.dp(48);
++                    if (reactionsLayout != null && reactionsLayout.getParent() == scrimPopupContainerLayout && reactionsLayout.getLayoutParams() instanceof LinearLayout.LayoutParams) {
++                        LinearLayout.LayoutParams rlp = (LinearLayout.LayoutParams) reactionsLayout.getLayoutParams();
++                        porgramReactionsBlock = rlp.topMargin + reactionsLayout.getMeasuredHeight() + rlp.bottomMargin;
++                    }
++                    porgramHole = true;
++                }
++            }
+             int popupY;
+             int minY = (int) (chatListView.getY() + dp(24));
+             int maxY = totalHeight - height - dp(8);
+@@ -34084,6 +34114,11 @@
+                     popupY += AndroidUtilities.dp(240) - height;
+                 }
+                 popupY = Utilities.clamp(popupY, maxY, minY);
++                if (porgramHole) {
++                    final float messageTop = chatListView.getY() + v.getTop();
++                    popupY = Utilities.clamp((int) (messageTop - porgramReactionsBlock), maxY, minY);
++                    scrimCellShiftY = (popupY + porgramReactionsBlock) - messageTop;
++                }
+             } else {
+                 popupY = inBubbleMode ? 0 : AndroidUtilities.statusBarHeight;
+             }
+@@ -34115,7 +34150,7 @@
              }
              chatListView.stopScroll();
              chatLayoutManager.setCanScrollVertically(false);
@@ -848,7 +1295,7 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMes
              hideHints(false);
              if (topUndoView != null) {
                  topUndoView.hide(true, 1);
-@@ -35671,6 +35681,44 @@
+@@ -35671,6 +35706,44 @@
                  getMediaDataController().addRecentSticker(MediaDataController.TYPE_FAVE, selectedObject, selectedObject.getDocument(), (int) (System.currentTimeMillis() / 1000), true);
                  break;
              }
@@ -893,7 +1340,7 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMes
              case OPTION_COPY_LINK: {
                  TLRPC.TL_channels_exportMessageLink req = new TLRPC.TL_channels_exportMessageLink();
                  if (selectedObject == replyingMessageObject && isComments) {
-@@ -47450,6 +47498,11 @@
+@@ -47450,6 +47523,11 @@
                      options.add(OPTION_COPY);
                      icons.add(R.drawable.msg_copy);
                  }
@@ -905,7 +1352,7 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMes
                  if (!isThreadChat() && chatMode != MODE_SCHEDULED && currentChat != null && primaryMessage != null && (currentChat.has_link || primaryMessage.hasReplies()) && currentChat.megagroup && primaryMessage.canViewThread()) {
                      if (primaryMessage.hasReplies()) {
                          items.add(LocaleController.formatPluralString("ViewReplies", primaryMessage.getRepliesCount()));
-@@ -47778,6 +47831,11 @@
+@@ -47778,6 +47856,11 @@
                      options.add(OPTION_COPY);
                      icons.add(R.drawable.msg_copy);
                  }
@@ -917,7 +1364,7 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMes
                  if (!isThreadChat() && chatMode != MODE_SCHEDULED && currentChat != null && primaryMessage != null && (currentChat.has_link || primaryMessage.hasReplies()) && currentChat.megagroup && primaryMessage.canViewThread()) {
                      if (primaryMessage.hasReplies()) {
                          items.add(LocaleController.formatPluralString("ViewReplies", primaryMessage.getRepliesCount()));
-@@ -47882,6 +47940,12 @@
+@@ -47882,6 +47965,12 @@
              options.add(OPTION_WELCOME_REVERT);
              icons.add(R.drawable.outline_revert_24);
          }
@@ -931,8 +1378,8 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMes
  
      private boolean showWelcomeMessageRevertOption(MessageObject messageObject) {
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java
---- a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java	2026-12-12 09:14:11.470262132 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java	2026-12-12 09:14:11.473300547 +0000
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java	2026-12-12 19:27:52.633889829 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java	2026-12-12 19:27:52.641318411 +0000
 @@ -19839,6 +19839,28 @@
  
          public static final float INFINITE_LOADING = -3f;
@@ -994,9 +1441,10 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityE
          }
  
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/Components/ScrimOptions.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/ScrimOptions.java
---- a/TMessagesProj/src/main/java/org/telegram/ui/Components/ScrimOptions.java	2026-12-12 09:14:11.478262132 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/ScrimOptions.java	2026-12-12 09:14:11.481165144 +0000
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/ScrimOptions.java	2026-12-12 19:27:52.685889830 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/ScrimOptions.java	2026-12-12 19:27:52.690356656 +0000
 @@ -364,7 +364,7 @@
+ 
              bitmap.recycle();
              bitmaps.run(bitmapBg, bitmapOptions);
 -        }, 15);
@@ -1005,8 +1453,8 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/Components/ScrimOptions.
  
      public static void makeGlobalBlurBitmaps(View cutToContainer, Utilities.Callback2<Bitmap, Bitmap> bitmaps) {
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java
---- a/TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java	2026-12-12 09:14:11.464046275 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java	2026-12-12 09:14:11.466280997 +0000
+--- a/TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java	2026-12-12 19:27:52.625889828 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java	2026-12-12 19:27:52.630859241 +0000
 @@ -4298,6 +4298,10 @@
              };
              viewPage.layoutManager.setOrientation(LinearLayoutManager.VERTICAL);
@@ -1019,8 +1467,8 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java b/T
              viewPage.addView(viewPage.listView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
              viewPage.listView.setOnItemClickListener((view, position, x, y) -> {
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/EmojiAnimationsOverlay.java b/TMessagesProj/src/main/java/org/telegram/ui/EmojiAnimationsOverlay.java
---- a/TMessagesProj/src/main/java/org/telegram/ui/EmojiAnimationsOverlay.java	2026-12-12 09:14:11.429190598 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/EmojiAnimationsOverlay.java	2026-12-12 09:14:11.430234276 +0000
+--- a/TMessagesProj/src/main/java/org/telegram/ui/EmojiAnimationsOverlay.java	2026-12-12 19:27:52.333889818 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/EmojiAnimationsOverlay.java	2026-12-12 19:27:52.341337633 +0000
 @@ -907,6 +907,10 @@
          }
          interaction.interaction.data = jsonObject.toString();
@@ -1033,8 +1481,8 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/EmojiAnimationsOverlay.j
          if (threadMsgId != 0) {
              req.top_msg_id = (int) threadMsgId;
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java b/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java
---- a/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java	2026-12-12 09:14:11.455911161 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java	2026-12-12 09:14:11.459468144 +0000
+--- a/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java	2026-12-12 19:27:52.534313089 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java	2026-12-12 19:27:52.617889828 +0000
 @@ -17579,7 +17579,7 @@
                  WindowManager.LayoutParams.FLAG_LAYOUT_INSET_DECOR |
                  WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM |
@@ -1046,15 +1494,14 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java b/TMess
                  (messageObject.messageOwner != null && messageObject.messageOwner.noforwards)) || messageObject != null && messageObject.hasRevealedExtendedMedia() ||
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramAboutActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/PorGramAboutActivity.java
 --- a/TMessagesProj/src/main/java/org/telegram/ui/PorGramAboutActivity.java	1970-01-01 00:00:00.000000000 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramAboutActivity.java	2026-12-12 09:14:11.526477594 +0000
-@@ -0,0 +1,71 @@
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramAboutActivity.java	2026-12-12 19:27:53.164050048 +0000
+@@ -0,0 +1,88 @@
 +package org.telegram.ui;
 +
 +import android.view.View;
 +
 +import org.telegram.messenger.R;
 +import org.telegram.messenger.browser.Browser;
-+import org.telegram.ui.Components.IconBackgroundColors;
 +import org.telegram.ui.Components.UItem;
 +import org.telegram.ui.Components.UniversalAdapter;
 +import org.telegram.ui.Components.UniversalFragment;
@@ -1062,49 +1509,67 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramAboutActivity.jav
 +import java.util.ArrayList;
 +
 +/**
-+ * "О PorGram": screen with credits and the list of mod features.
++ * "О VeoraGram": credits and the list of mod features.
 + */
 +public class PorGramAboutActivity extends UniversalFragment {
 +
-+    public static final String VERSION = "0.1";
++    public static final String VERSION = "0.2";
 +
 +    // every row needs its own id (the adapter diff matches rows by id)
 +    private static final int ID_HEADER_ABOUT = 100, ID_ABOUT_TEXT = 101;
-+    private static final int ID_HEADER_FEATURES = 110, ID_FEATURES_TEXT = 111;
-+    private static final int ID_HEADER_AUTHORS = 120, ID_AUTHOR = 121, ID_AUTHORS_TEXT = 122;
-+    private static final int ID_GAP_1 = 130, ID_GAP_2 = 131;
++    private static final int ID_HEADER_PRIVACY = 110, ID_PRIVACY_TEXT = 111;
++    private static final int ID_HEADER_MESSAGES = 120, ID_MESSAGES_TEXT = 121;
++    private static final int ID_HEADER_LOOK = 130, ID_LOOK_TEXT = 131;
++    private static final int ID_HEADER_MORE = 140, ID_MORE_TEXT = 141;
++    private static final int ID_HEADER_AUTHORS = 150, ID_AUTHOR = 151, ID_AUTHORS_TEXT = 152;
 +
 +    @Override
 +    protected CharSequence getTitle() {
-+        return "О PorGram";
++        return "О VeoraGram";
 +    }
 +
 +    @Override
 +    protected void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
-+        items.add(UItem.asHeader(ID_HEADER_ABOUT, "PorGram " + VERSION));
++        items.add(UItem.asHeader(ID_HEADER_ABOUT, "VeoraGram " + VERSION));
 +        items.add(UItem.asShadow(ID_ABOUT_TEXT,
-+            "PorGram — уникальный мод Telegram для Android. " +
-+            "В нём собраны функции в духе AyuGram и собственные доработки: " +
-+            "больше приватности, больше контроля над чатами и настройки, которых нет в официальном клиенте."));
++            "VeoraGram - это уникальный мод Telegram для Android. Он собирает в одном приложении " +
++            "функции в духе AyuGram, глубокую настройку приватности и новый плавный интерфейс в стиле " +
++            "стекла, знакомый по iOS. Все возможности включаются и выключаются по отдельности, " +
++            "поэтому каждый может собрать клиент под себя."));
 +
-+        items.add(UItem.asHeader(ID_HEADER_FEATURES, "Возможности"));
-+        items.add(UItem.asShadow(ID_FEATURES_TEXT,
-+            "• Функции AyuGram\n" +
-+            "• Режим призрака — не отправляется статус «в сети» и отметка о прочтении\n" +
++        items.add(UItem.asHeader(ID_HEADER_PRIVACY, "Приватность"));
++        items.add(UItem.asShadow(ID_PRIVACY_TEXT,
++            "• Режим призрака с отдельными переключателями: не читать сообщения, не смотреть истории, " +
++            "не отправлять статус онлайн, не отправлять «печатает»\n" +
 +            "• Скриншоты в секретных чатах\n" +
-+            "• Пересылка и сохранение в защищённых чатах\n" +
-+            "• Сохранение удалённых сообщений\n" +
-+            "• Принудительное стекло (Liquid Glass) и размытие\n" +
-+            "• Чаты карточками, мягкие анимации, пружинные кнопки\n" +
-+            "• Меню сообщения с сильным размытием фона\n" +
-+            "• Отдельный раздел настроек мода\n" +
-+            "• Новые функции добавляются с каждой версией"));
++            "• Пересылка, копирование и сохранение в чатах с запретом на сохранение"));
++
++        items.add(UItem.asHeader(ID_HEADER_MESSAGES, "Сообщения"));
++        items.add(UItem.asShadow(ID_MESSAGES_TEXT,
++            "• Сохранение удалённых сообщений с пометкой «удалено»\n" +
++            "• История правок: все прежние версии изменённого сообщения\n" +
++            "• Меню сообщения с сильным размытием фона: реакции сверху, сообщение посередине, кнопки снизу\n" +
++            "• Пункт «Выбрать несколько» в меню сообщения\n" +
++            "• ID пользователя и примерная дата регистрации в профиле"));
++
++        items.add(UItem.asHeader(ID_HEADER_LOOK, "Внешний вид"));
++        items.add(UItem.asShadow(ID_LOOK_TEXT,
++            "• Принудительное включение стекла (Liquid Glass) и размытия\n" +
++            "• Чаты карточками со скруглением, отступами и живым превью в настройках\n" +
++            "• Мягкое появление сообщений и пружинные кнопки\n" +
++            "• Кружки в 60 кадров в секунду по умолчанию\n" +
++            "• Автоматические папки: контакты, не контакты, каналы и группы, боты"));
++
++        items.add(UItem.asHeader(ID_HEADER_MORE, "Аккаунты"));
++        items.add(UItem.asShadow(ID_MORE_TEXT,
++            "• Без лимита на количество аккаунтов: добавляйте столько, сколько нужно (до 16)"));
 +
 +        items.add(UItem.asHeader(ID_HEADER_AUTHORS, "Участники создания"));
 +        items.add(UItem.asButton(ID_AUTHOR, R.drawable.settings_features, "@Voronchernobyl", "Автор мода"));
 +        items.add(UItem.asShadow(ID_AUTHORS_TEXT,
-+            "PorGram основан на открытом исходном коде Telegram для Android (GPL v2+). " +
-+            "Это неофициальный клиент, не связанный с Telegram FZ-LLC."));
++            "VeoraGram основан на открытом исходном коде Telegram для Android (GPL v2+). " +
++            "Это неофициальный клиент, не связанный с Telegram FZ-LLC. Идеи и предложения " +
++            "можно отправлять автору."));
 +    }
 +
 +    @Override
@@ -1121,8 +1586,8 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramAboutActivity.jav
 +}
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramAppearanceActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/PorGramAppearanceActivity.java
 --- a/TMessagesProj/src/main/java/org/telegram/ui/PorGramAppearanceActivity.java	1970-01-01 00:00:00.000000000 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramAppearanceActivity.java	2026-12-12 09:14:11.521336250 +0000
-@@ -0,0 +1,119 @@
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramAppearanceActivity.java	2026-12-12 19:27:53.166897538 +0000
+@@ -0,0 +1,150 @@
 +package org.telegram.ui;
 +
 +import android.view.View;
@@ -1145,10 +1610,12 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramAppearanceActivit
 +
 +    private static final int ID_GLASS = 1, ID_SOFT = 2, ID_SPRING = 3;
 +    private static final int ID_CARDS = 10, ID_RADIUS = 11, ID_GAP = 12, ID_SIDE = 13;
-+    private static final int ID_MENU_BLUR = 20, ID_MENU_LIFT = 21, ID_MENU_STRENGTH = 22;
-+    private static final int ID_HEADER = 90, ID_INFO = 91;
++    private static final int ID_MENU_BLUR = 20, ID_MENU_LIFT = 21, ID_MENU_STRENGTH = 22, ID_MENU_IOS = 23, ID_PROFILE_ID = 30, ID_PREVIEW = 80, ID_PREVIEW_HEADER = 81;
++    private static final int ID_HEADER = 90, ID_INFO = 91, ID_INFO2 = 92, ID_INFO3 = 93, ID_HEADER2 = 94, ID_HEADER3 = 95;
 +
 +    private final int page;
++    private PorGramCardsPreviewView cardsPreview;
++    private PorGramMenuPreviewView menuPreview;
 +
 +    public PorGramAppearanceActivity() {
 +        this(PAGE_LOOK);
@@ -1175,21 +1642,32 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramAppearanceActivit
 +                "Включает Liquid Glass и размытие на любом устройстве, даже если Telegram отключил их из-за производительности. Стекло работает на Android 13+, размытие на Android 12+.")
 +                .setChecked(PorGramConfig.forceGlass()));
 +            items.add(UItem.asShadow(ID_INFO, null));
-+            items.add(UItem.asHeader(ID_HEADER + 1, "Анимации"));
++            items.add(UItem.asHeader(ID_HEADER2, "Анимации"));
 +            items.add(UItem.asButtonCheck(ID_SOFT, "Мягкое появление сообщений",
 +                "Входящие сообщения плавно проявляются и слегка увеличиваются.")
 +                .setChecked(PorGramConfig.softAnimations()));
 +            items.add(UItem.asButtonCheck(ID_SPRING, "Пружинные кнопки",
 +                "Кнопка отправки пружинит при нажатии.")
 +                .setChecked(PorGramConfig.springButtons()));
-+            items.add(UItem.asShadow(ID_INFO + 1, "На слабых телефонах интерфейс может работать медленнее. Тогда выключите стекло."));
++            items.add(UItem.asShadow(ID_INFO2, null));
++            items.add(UItem.asHeader(ID_HEADER3, "Профиль"));
++            items.add(UItem.asButtonCheck(ID_PROFILE_ID, "ID и дата регистрации в профиле",
++                "В профиле человека показывается его ID и примерная дата регистрации. Точную дату Telegram не отдаёт, поэтому она оценивается по ID.")
++                .setChecked(PorGramConfig.profileId()));
++            items.add(UItem.asShadow(ID_INFO3, "На слабых телефонах интерфейс может работать медленнее. Тогда выключите стекло."));
 +        } else if (page == PAGE_LIST) {
++            if (cardsPreview == null) {
++                cardsPreview = new PorGramCardsPreviewView(getContext());
++            }
++            items.add(UItem.asHeader(ID_PREVIEW_HEADER, "Так это выглядит"));
++            items.add(UItem.asCustom(ID_PREVIEW, cardsPreview));
++            items.add(UItem.asShadow(ID_PREVIEW_HEADER + 1, null));
 +            items.add(UItem.asHeader(ID_HEADER, "Чаты карточками"));
 +            items.add(UItem.asButtonCheck(ID_CARDS, "Чаты карточками",
-+                "Каждый чат — скруглённая карточка, но список остаётся цельным.")
++                "Каждый чат, скруглённая карточка, но список остаётся цельным.")
 +                .setChecked(PorGramConfig.chatCards()));
 +            items.add(UItem.asShadow(ID_INFO, null));
-+            items.add(UItem.asHeader(ID_HEADER + 1, "Вид карточек"));
++            items.add(UItem.asHeader(ID_HEADER2, "Вид карточек"));
 +            items.add(SettingsActivity.SettingCell.Factory.of(ID_RADIUS, IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
 +                R.drawable.settings_features, "Скругление", "Нажмите, чтобы переключить",
 +                PorGramConfig.LEVEL_NAMES_RADIUS[PorGramConfig.cardRadiusLevel()]));
@@ -1199,8 +1677,14 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramAppearanceActivit
 +            items.add(SettingsActivity.SettingCell.Factory.of(ID_SIDE, IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
 +                R.drawable.settings_data, "Боковые поля", "Нажмите, чтобы переключить",
 +                PorGramConfig.LEVEL_NAMES_SIDE[PorGramConfig.cardSideLevel()]));
-+            items.add(UItem.asShadow(ID_INFO + 1, "Изменения видны после перезахода в список чатов."));
++            items.add(UItem.asShadow(ID_INFO2, "Изменения видны после перезахода в список чатов."));
 +        } else {
++            if (menuPreview == null) {
++                menuPreview = new PorGramMenuPreviewView(getContext());
++            }
++            items.add(UItem.asHeader(ID_PREVIEW_HEADER, "Так это выглядит"));
++            items.add(UItem.asCustom(ID_PREVIEW, menuPreview));
++            items.add(UItem.asShadow(ID_PREVIEW_HEADER + 1, null));
 +            items.add(UItem.asHeader(ID_HEADER, "Меню сообщения"));
 +            items.add(UItem.asButtonCheck(ID_MENU_BLUR, "Размытие фона",
 +                "При долгом нажатии фон за сообщением размывается, само сообщение остаётся чётким.")
@@ -1208,6 +1692,9 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramAppearanceActivit
 +            items.add(SettingsActivity.SettingCell.Factory.of(ID_MENU_STRENGTH, IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom,
 +                R.drawable.settings_features, "Сила размытия", "Нажмите, чтобы переключить",
 +                PorGramConfig.LEVEL_NAMES_BLUR[PorGramConfig.menuBlurLevel()]));
++            items.add(UItem.asButtonCheck(ID_MENU_IOS, "Сообщение между реакциями и меню",
++                "Меню не закрывает выбранное сообщение: реакции сверху, сообщение посередине, кнопки снизу.")
++                .setChecked(PorGramConfig.iosMenu()));
 +            items.add(UItem.asButtonCheck(ID_MENU_LIFT, "Подъём сообщения",
 +                "Выбранное сообщение слегка увеличивается, пока размывается фон.")
 +                .setChecked(PorGramConfig.menuLift()));
@@ -1224,6 +1711,7 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramAppearanceActivit
 +        switch (item.id) {
 +            case ID_GLASS: PorGramConfig.set(PorGramConfig.KEY_FORCE_GLASS, !PorGramConfig.forceGlass()); break;
 +            case ID_SOFT: PorGramConfig.set(PorGramConfig.KEY_SOFT_ANIM, !PorGramConfig.softAnimations()); break;
++            case ID_PROFILE_ID: PorGramConfig.set(PorGramConfig.KEY_PROFILE_ID, !PorGramConfig.profileId()); break;
 +            case ID_SPRING: PorGramConfig.set(PorGramConfig.KEY_SPRING, !PorGramConfig.springButtons()); break;
 +            case ID_CARDS: PorGramConfig.setChatCards(!PorGramConfig.chatCards()); break;
 +            case ID_RADIUS: PorGramConfig.setInt(PorGramConfig.KEY_CARD_RADIUS, next(PorGramConfig.cardRadiusLevel(), PorGramConfig.RADIUS_DP.length)); break;
@@ -1231,10 +1719,18 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramAppearanceActivit
 +            case ID_SIDE: PorGramConfig.setInt(PorGramConfig.KEY_CARD_SIDE, next(PorGramConfig.cardSideLevel(), PorGramConfig.SIDE_DP.length)); break;
 +            case ID_MENU_BLUR: PorGramConfig.set(PorGramConfig.KEY_MENU_BLUR, !PorGramConfig.menuBlur()); break;
 +            case ID_MENU_STRENGTH: PorGramConfig.setInt(PorGramConfig.KEY_MENU_BLUR_LEVEL, next(PorGramConfig.menuBlurLevel(), PorGramConfig.BLUR_AMOUNT.length)); break;
++            case ID_MENU_IOS: PorGramConfig.set(PorGramConfig.KEY_IOS_MENU, !PorGramConfig.iosMenu()); break;
 +            case ID_MENU_LIFT: PorGramConfig.set(PorGramConfig.KEY_MENU_LIFT, !PorGramConfig.menuLift()); break;
 +            default: return;
 +        }
 +        listView.adapter.update(true);
++        if (cardsPreview != null) {
++            cardsPreview.requestLayout();
++            cardsPreview.invalidate();
++        }
++        if (menuPreview != null) {
++            menuPreview.invalidate();
++        }
 +    }
 +
 +    @Override
@@ -1242,9 +1738,348 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramAppearanceActivit
 +        return false;
 +    }
 +}
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramAutoReplyActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/PorGramAutoReplyActivity.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/PorGramAutoReplyActivity.java	1970-01-01 00:00:00.000000000 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramAutoReplyActivity.java	2026-12-12 19:27:53.169815366 +0000
+@@ -0,0 +1,239 @@
++package org.telegram.ui;
++
++import android.app.TimePickerDialog;
++import android.os.Bundle;
++import android.text.InputType;
++import android.view.View;
++import android.widget.EditText;
++import android.widget.Toast;
++
++import org.telegram.messenger.AndroidUtilities;
++import org.telegram.messenger.LocaleController;
++import org.telegram.messenger.MessagesStorage;
++import org.telegram.messenger.PorGramConfig;
++import org.telegram.messenger.R;
++import org.telegram.messenger.UserConfig;
++import org.telegram.ui.ActionBar.AlertDialog;
++import org.telegram.ui.Components.IconBackgroundColors;
++import org.telegram.ui.Components.UItem;
++import org.telegram.ui.Components.UniversalAdapter;
++import org.telegram.ui.Components.UniversalFragment;
++
++import java.util.ArrayList;
++import java.util.HashSet;
++import java.util.Locale;
++
++/**
++ * "Автоответчик": a quiet away message. One answer per chat per cooldown, only after you have been away for a while.
++ */
++public class PorGramAutoReplyActivity extends UniversalFragment {
++
++    private static final int ID_HEADER_VIEW = 1, ID_ENABLE = 2, ID_ENABLE_INFO = 3;
++    private static final int ID_MSG_HEADER = 10, ID_SETUP = 11, ID_TEXT = 12, ID_PINNED = 13, ID_MSG_INFO = 14;
++    private static final int ID_WHEN_HEADER = 20, ID_DELAY = 21, ID_COOLDOWN = 22, ID_SCHEDULE = 23, ID_FROM = 24, ID_TO = 25, ID_WHEN_INFO = 26;
++    private static final int ID_WHO_HEADER = 30, ID_CONTACTS = 31, ID_MUTED = 32, ID_EXCLUDED = 33, ID_EXCLUDED_CLEAR = 34, ID_WHO_INFO = 35;
++
++    private PorGramSleepHeaderView headerView;
++
++    @Override
++    protected CharSequence getTitle() {
++        return "Автоответчик";
++    }
++
++    private static String minutes(int m) {
++        if (m == 0) {
++            return "Сразу";
++        }
++        if (m >= 60 && m % 60 == 0) {
++            return (m / 60) + " ч";
++        }
++        return m + " мин";
++    }
++
++    private static String clock(int minutesOfDay) {
++        return String.format(Locale.US, "%02d:%02d", minutesOfDay / 60, minutesOfDay % 60);
++    }
++
++    @Override
++    protected void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
++        if (headerView == null) {
++            headerView = new PorGramSleepHeaderView(getContext());
++        }
++        items.add(UItem.asCustom(ID_HEADER_VIEW, headerView));
++        items.add(UItem.asButtonCheck(ID_ENABLE, "Автоответчик «Нет на месте»",
++            "Отвечает людям, которые пишут вам, пока вас нет в приложении.")
++            .setChecked(PorGramConfig.autoReplyEnabled()));
++        items.add(UItem.asShadow(ID_ENABLE_INFO, null));
++        if (!PorGramConfig.autoReplyEnabled()) {
++            return;
++        }
++
++        items.add(UItem.asHeader(ID_MSG_HEADER, "Сообщение"));
++        items.add(SettingsActivity.SettingCell.Factory.of(ID_SETUP, IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
++            R.drawable.settings_features, "Настроить «Нет на месте»",
++            "Откроется Избранное: закрепите там фото, видео и сообщения для ответа", ""));
++        items.add(UItem.asButton(ID_TEXT, "Текст ответа", preview(PorGramConfig.autoReplyText())));
++        items.add(UItem.asButtonCheck(ID_PINNED, "Отправлять закреплённые из Избранного",
++            "Все закреплённые в Избранном сообщения уходят следом за текстом, с фото, видео и файлами.")
++            .setChecked(PorGramConfig.autoReplyUsePinned()));
++        items.add(UItem.asShadow(ID_MSG_INFO, "В тексте можно написать {имя}, и оно заменится на имя собеседника."));
++
++        items.add(UItem.asHeader(ID_WHEN_HEADER, "Когда отвечать"));
++        items.add(UItem.asButton(ID_DELAY, "Начать через", minutes(PorGramConfig.autoReplyDelayMin()) + " после выхода"));
++        items.add(UItem.asButton(ID_COOLDOWN, "Не чаще, чем раз в", minutes(PorGramConfig.autoReplyCooldownMin())));
++        items.add(UItem.asButtonCheck(ID_SCHEDULE, "Только по расписанию", "Отвечать только в выбранное время суток.")
++            .setChecked(PorGramConfig.autoReplyScheduled()));
++        if (PorGramConfig.autoReplyScheduled()) {
++            items.add(UItem.asButton(ID_FROM, "С", clock(PorGramConfig.autoReplyFrom())));
++            items.add(UItem.asButton(ID_TO, "До", clock(PorGramConfig.autoReplyTo())));
++        }
++        items.add(UItem.asShadow(ID_WHEN_INFO, "Ответ приходит один раз, затем этот чат не получает автоответ в течение выбранного времени. Отвечает только на сообщения от людей."));
++
++        items.add(UItem.asHeader(ID_WHO_HEADER, "Кому отвечать"));
++        items.add(UItem.asButtonCheck(ID_CONTACTS, "Только контактам", null)
++            .setChecked(PorGramConfig.autoReplyContactsOnly()));
++        items.add(UItem.asButtonCheck(ID_MUTED, "Не отвечать в заглушённых чатах", null)
++            .setChecked(PorGramConfig.autoReplySkipMuted()));
++        final int excluded = PorGramConfig.autoReplyExcluded().size();
++        items.add(UItem.asButton(ID_EXCLUDED, "Чаты исключения", excluded == 0 ? "Нет" : String.valueOf(excluded)));
++        if (excluded > 0) {
++            items.add(UItem.asButton(ID_EXCLUDED_CLEAR, "Очистить исключения"));
++        }
++        items.add(UItem.asShadow(ID_WHO_INFO, "Боты, каналы, группы и секретные чаты не получают автоответ."));
++    }
++
++    private static String preview(String text) {
++        if (text == null || text.isEmpty()) {
++            return "Не задан";
++        }
++        text = text.replace('\n', ' ');
++        return text.length() > 26 ? text.substring(0, 26) + "…" : text;
++    }
++
++    private static int nextOption(int[] options, int current) {
++        for (int i = 0; i < options.length; i++) {
++            if (options[i] == current) {
++                return options[(i + 1) % options.length];
++            }
++        }
++        return options[0];
++    }
++
++    @Override
++    protected void onClick(UItem item, View view, int position, float x, float y) {
++        switch (item.id) {
++            case ID_ENABLE:
++                PorGramConfig.set(PorGramConfig.KEY_AR_ENABLED, !PorGramConfig.autoReplyEnabled());
++                break;
++            case ID_SETUP: {
++                Bundle args = new Bundle();
++                args.putLong("user_id", UserConfig.getInstance(currentAccount).getClientUserId());
++                Toast.makeText(getContext(), "Закрепите сообщения, которые нужно отправлять в автоответе", Toast.LENGTH_LONG).show();
++                presentFragment(new ChatActivity(args));
++                return;
++            }
++            case ID_TEXT:
++                editText();
++                return;
++            case ID_PINNED:
++                PorGramConfig.set(PorGramConfig.KEY_AR_PINNED, !PorGramConfig.autoReplyUsePinned());
++                break;
++            case ID_DELAY:
++                PorGramConfig.setInt(PorGramConfig.KEY_AR_DELAY, nextOption(PorGramConfig.AR_DELAY_OPTIONS, PorGramConfig.autoReplyDelayMin()));
++                break;
++            case ID_COOLDOWN:
++                PorGramConfig.setInt(PorGramConfig.KEY_AR_COOLDOWN, nextOption(PorGramConfig.AR_COOLDOWN_OPTIONS, PorGramConfig.autoReplyCooldownMin()));
++                break;
++            case ID_SCHEDULE:
++                PorGramConfig.set(PorGramConfig.KEY_AR_SCHEDULE, !PorGramConfig.autoReplyScheduled());
++                break;
++            case ID_FROM:
++                pickTime(PorGramConfig.KEY_AR_FROM, PorGramConfig.autoReplyFrom());
++                return;
++            case ID_TO:
++                pickTime(PorGramConfig.KEY_AR_TO, PorGramConfig.autoReplyTo());
++                return;
++            case ID_CONTACTS:
++                PorGramConfig.set(PorGramConfig.KEY_AR_CONTACTS, !PorGramConfig.autoReplyContactsOnly());
++                break;
++            case ID_MUTED:
++                PorGramConfig.set(PorGramConfig.KEY_AR_MUTED, !PorGramConfig.autoReplySkipMuted());
++                break;
++            case ID_EXCLUDED:
++                pickExcluded();
++                return;
++            case ID_EXCLUDED_CLEAR:
++                PorGramConfig.setAutoReplyExcluded(new HashSet<>());
++                break;
++            default:
++                return;
++        }
++        listView.adapter.update(true);
++    }
++
++    private void editText() {
++        if (getParentActivity() == null) {
++            return;
++        }
++        final EditText input = new EditText(getParentActivity());
++        input.setText(PorGramConfig.autoReplyText());
++        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
++        input.setMinLines(3);
++        input.setPadding(AndroidUtilities.dp(22), AndroidUtilities.dp(12), AndroidUtilities.dp(22), AndroidUtilities.dp(12));
++        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
++        builder.setTitle("Текст ответа");
++        builder.setView(input);
++        builder.setPositiveButton(LocaleController.getString(R.string.OK), (dialog, which) -> {
++            PorGramConfig.setString(PorGramConfig.KEY_AR_TEXT, input.getText().toString().trim());
++            listView.adapter.update(true);
++        });
++        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
++        showDialog(builder.create());
++    }
++
++    private void pickTime(final String key, int current) {
++        if (getParentActivity() == null) {
++            return;
++        }
++        new TimePickerDialog(getParentActivity(), (picker, hour, minute) -> {
++            PorGramConfig.setInt(key, hour * 60 + minute);
++            listView.adapter.update(true);
++        }, current / 60, current % 60, true).show();
++    }
++
++    private void pickExcluded() {
++        Bundle args = new Bundle();
++        args.putBoolean("onlySelect", true);
++        args.putInt("dialogsType", 3);
++        DialogsActivity fragment = new DialogsActivity(args);
++        fragment.setDelegate((fragment1, dids, message, param, notify, scheduleDate, scheduleRepeatPeriod, topicsFragment) -> {
++            HashSet<Long> set = PorGramConfig.autoReplyExcluded();
++            for (int i = 0; i < dids.size(); i++) {
++                MessagesStorage.TopicKey key = dids.get(i);
++                if (key.dialogId > 0) {
++                    set.add(key.dialogId);
++                }
++            }
++            PorGramConfig.setAutoReplyExcluded(set);
++            fragment1.finishFragment();
++            if (listView != null) {
++                listView.adapter.update(true);
++            }
++            return true;
++        });
++        presentFragment(fragment);
++    }
++
++    @Override
++    public void onResume() {
++        super.onResume();
++        if (listView != null) {
++            listView.adapter.update(true);
++        }
++    }
++
++    @Override
++    protected boolean onLongClick(UItem item, View view, int position, float x, float y) {
++        return false;
++    }
++}
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramCardsPreviewView.java b/TMessagesProj/src/main/java/org/telegram/ui/PorGramCardsPreviewView.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/PorGramCardsPreviewView.java	1970-01-01 00:00:00.000000000 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramCardsPreviewView.java	2026-12-12 19:27:53.172842748 +0000
+@@ -0,0 +1,93 @@
++package org.telegram.ui;
++
++import static org.telegram.messenger.AndroidUtilities.dp;
++
++import android.content.Context;
++import android.graphics.Canvas;
++import android.graphics.Paint;
++import android.graphics.RectF;
++import android.text.TextPaint;
++import android.view.View;
++
++import org.telegram.messenger.PorGramConfig;+import org.telegram.ui.ActionBar.Theme;
++
++/**
++ * Live preview of the chat list cards: radius, gap and side margins follow the settings.
++ */
++public class PorGramCardsPreviewView extends View {
++
++    private static final String[] NAMES = {"Алекс", "Рабочий чат", "Мама", "Новости"};
++    private static final String[] TEXTS = {"Договорились на вечер", "Файл с отчётом готов", "Позвони, как освободишься", "Главное за день"};
++    private static final int[] COLORS = {0xFF4A90E2, 0xFF5CB85C, 0xFFE0707E, 0xFFE5A04A};
++
++    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
++    private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
++    private final TextPaint namePaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
++    private final TextPaint textPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
++    private final RectF rect = new RectF();
++
++    public PorGramCardsPreviewView(Context context) {
++        super(context);
++        stroke.setStyle(Paint.Style.STROKE);
++        stroke.setStrokeWidth(Math.max(1, dp(0.5f)));
++        namePaint.setTextSize(dp(15));
++        namePaint.setFakeBoldText(true);
++        textPaint.setTextSize(dp(13));
++    }
++
++    private int rowHeight() {
++        return dp(58);
++    }
++
++    @Override
++    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
++        final int gap = dp(PorGramConfig.GAP_DP[PorGramConfig.cardGapLevel()]);
++        final int rows = NAMES.length;
++        final int h = dp(16) + rows * rowHeight() + (rows - 1) * gap;
++        setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), h);
++    }
++
++    @Override
++    protected void onDraw(Canvas canvas) {
++        final int w = getMeasuredWidth();
++        canvas.drawColor(PorGramConfig.chatCards() ? Theme.getColor(Theme.key_windowBackgroundGray) : Theme.getColor(Theme.key_windowBackgroundWhite));
++        final boolean cards = PorGramConfig.chatCards();
++        final int side = cards ? dp(PorGramConfig.SIDE_DP[PorGramConfig.cardSideLevel()]) : 0;
++        final int gap = cards ? dp(PorGramConfig.GAP_DP[PorGramConfig.cardGapLevel()]) : 0;
++        final float radius = cards ? dp(PorGramConfig.RADIUS_DP[PorGramConfig.cardRadiusLevel()]) : 0;
++        final int white = Theme.getColor(Theme.key_windowBackgroundWhite);
++        final int line = Theme.getColor(Theme.key_divider);
++        namePaint.setColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
++        textPaint.setColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText));
++        final int rh = rowHeight();
++        float top = dp(8);
++        for (int i = 0; i < NAMES.length; i++) {
++            rect.set(side, top, w - side, top + rh);
++            if (cards) {
++                paint.setColor(white);
++                paint.setAlpha(0xE6);
++                canvas.drawRoundRect(rect, radius, radius, paint);
++                stroke.setColor(line);
++                stroke.setAlpha(0x55);
++                canvas.drawRoundRect(rect, radius, radius, stroke);
++            } else {
++                paint.setColor(white);
++                canvas.drawRect(rect, paint);
++                if (i < NAMES.length - 1) {
++                    stroke.setColor(line);
++                    canvas.drawLine(rect.left + dp(72), rect.bottom, rect.right, rect.bottom, stroke);
++                }
++            }
++            paint.setColor(COLORS[i]);
++            paint.setAlpha(0xFF);
++            final float cx = rect.left + dp(14) + dp(20);
++            final float cy = rect.centerY();
++            canvas.drawCircle(cx, cy, dp(20), paint);
++            final float tx = rect.left + dp(14) + dp(40) + dp(12);
++            canvas.drawText(NAMES[i], tx, cy - dp(3), namePaint);
++            canvas.drawText(TEXTS[i], tx, cy + dp(17), textPaint);
++            top += rh + gap;
++        }
++    }
++}
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramChatCardsDecoration.java b/TMessagesProj/src/main/java/org/telegram/ui/PorGramChatCardsDecoration.java
 --- a/TMessagesProj/src/main/java/org/telegram/ui/PorGramChatCardsDecoration.java	1970-01-01 00:00:00.000000000 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramChatCardsDecoration.java	2026-12-12 09:14:11.523881813 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramChatCardsDecoration.java	2026-12-12 19:27:53.176301145 +0000
 @@ -0,0 +1,75 @@
 +package org.telegram.ui;
 +
@@ -1321,9 +2156,94 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramChatCardsDecorati
 +        }
 +    }
 +}
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramFoldersActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/PorGramFoldersActivity.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/PorGramFoldersActivity.java	1970-01-01 00:00:00.000000000 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramFoldersActivity.java	2026-12-12 19:27:53.179230405 +0000
+@@ -0,0 +1,81 @@
++package org.telegram.ui;
++
++import android.widget.Toast;
++import android.view.View;
++
++import org.telegram.messenger.MessagesController;
++import org.telegram.messenger.support.LongSparseIntArray;
++import org.telegram.ui.Components.UItem;
++import org.telegram.ui.Components.UniversalAdapter;
++import org.telegram.ui.Components.UniversalFragment;
++
++import java.util.ArrayList;
++
++/**
++ * "Папки": creates folders by chat type. These folders fill themselves automatically, because Telegram
++ * decides on its own which chats belong to a folder defined by a type (contacts, bots, ...).
++ */
++public class PorGramFoldersActivity extends UniversalFragment {
++
++    private static final int ID_HEADER = 1, ID_CREATE = 2, ID_INFO = 3;
++
++    private static final String[] NAMES = {"Контакты", "Не контакты", "Каналы и группы", "Боты"};
++    private static final int[] FLAGS = {
++        MessagesController.DIALOG_FILTER_FLAG_CONTACTS,
++        MessagesController.DIALOG_FILTER_FLAG_NON_CONTACTS,
++        MessagesController.DIALOG_FILTER_FLAG_GROUPS | MessagesController.DIALOG_FILTER_FLAG_CHANNELS,
++        MessagesController.DIALOG_FILTER_FLAG_BOTS
++    };
++
++    private boolean working;
++
++    @Override
++    protected CharSequence getTitle() {
++        return "Папки";
++    }
++
++    @Override
++    protected void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
++        items.add(UItem.asHeader(ID_HEADER, "Автоматическая сортировка"));
++        items.add(UItem.asButton(ID_CREATE, "Создать папки по типам чатов", "Контакты, не контакты, каналы и группы, боты"));
++        items.add(UItem.asShadow(ID_INFO, "Чаты попадают в такие папки сами, по типу чата. Папки с такими же названиями, которые уже есть, пропускаются."));
++    }
++
++    @Override
++    protected void onClick(UItem item, View view, int position, float x, float y) {
++        if (item.id == ID_CREATE && !working) {
++            working = true;
++            createNext(0);
++        }
++    }
++
++    private void createNext(int index) {
++        if (index >= NAMES.length) {
++            working = false;
++            Toast.makeText(getContext(), "Папки готовы", Toast.LENGTH_SHORT).show();
++            return;
++        }
++        final MessagesController controller = getMessagesController();
++        for (int i = 0; i < controller.dialogFilters.size(); i++) {
++            if (NAMES[index].equals(controller.dialogFilters.get(i).name)) {
++                createNext(index + 1);
++                return;
++            }
++        }
++        final MessagesController.DialogFilter filter = new MessagesController.DialogFilter();
++        filter.id = 2;
++        while (controller.dialogFiltersById.get(filter.id) != null) {
++            filter.id++;
++        }
++        filter.name = NAMES[index];
++        filter.flags = FLAGS[index];
++        FilterCreateActivity.saveFilterToServer(filter, FLAGS[index], NAMES[index], new ArrayList<>(), false, -1,
++            new ArrayList<>(), new ArrayList<>(), new LongSparseIntArray(), true, false, true, false, true, this,
++            () -> createNext(index + 1));
++    }
++
++    @Override
++    protected boolean onLongClick(UItem item, View view, int position, float x, float y) {
++        return false;
++    }
++}
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramGhostActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/PorGramGhostActivity.java
 --- a/TMessagesProj/src/main/java/org/telegram/ui/PorGramGhostActivity.java	1970-01-01 00:00:00.000000000 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramGhostActivity.java	2026-12-12 09:14:11.513482841 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramGhostActivity.java	2026-12-12 19:27:53.182291977 +0000
 @@ -0,0 +1,68 @@
 +package org.telegram.ui;
 +
@@ -1352,7 +2272,7 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramGhostActivity.jav
 +    @Override
 +    protected void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
 +        items.add(UItem.asButtonCheck(ID_MASTER, "Включить режим призрака",
-+            "Главный переключатель. Выключен — ничего из списка ниже не работает.")
++            "Главный переключатель. Выключен, ничего из списка ниже не работает.")
 +            .setChecked(PorGramConfig.isGhostEnabled()));
 +        items.add(UItem.asShadow(ID_MASTER_INFO, null));
 +
@@ -1393,9 +2313,162 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramGhostActivity.jav
 +        return false;
 +    }
 +}
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramMediaActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/PorGramMediaActivity.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/PorGramMediaActivity.java	1970-01-01 00:00:00.000000000 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramMediaActivity.java	2026-12-12 19:27:53.185285748 +0000
+@@ -0,0 +1,43 @@
++package org.telegram.ui;
++
++import android.view.View;
++
++import org.telegram.messenger.PorGramConfig;
++import org.telegram.ui.Components.UItem;
++import org.telegram.ui.Components.UniversalAdapter;
++import org.telegram.ui.Components.UniversalFragment;
++
++import java.util.ArrayList;
++
++/** "Медиа и кружки". */
++public class PorGramMediaActivity extends UniversalFragment {
++
++    private static final int ID_MUTED = 1, ID_HEADER = 10, ID_INFO = 11;
++
++    @Override
++    protected CharSequence getTitle() {
++        return "Медиа и кружки";
++    }
++
++    @Override
++    protected void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
++        items.add(UItem.asHeader(ID_HEADER, "Видео"));
++        items.add(UItem.asButtonCheck(ID_MUTED, "Видео без звука как видео",
++            "Если выключить звук при отправке видео, оно уйдёт обычным видео, а не как GIF.")
++            .setChecked(PorGramConfig.mutedAsVideo()));
++        items.add(UItem.asShadow(ID_INFO, "Кружки по умолчанию снимаются в 60 кадров в секунду (если камера это поддерживает), с битрейтом 1,2 Мбит/с и высоким разрешением камеры. Дополнительные настройки есть в отладке Telegram."));
++    }
++
++    @Override
++    protected void onClick(UItem item, View view, int position, float x, float y) {
++        if (item.id == ID_MUTED) {
++            PorGramConfig.set(PorGramConfig.KEY_MUTED_AS_VIDEO, !PorGramConfig.mutedAsVideo());
++            listView.adapter.update(true);
++        }
++    }
++
++    @Override
++    protected boolean onLongClick(UItem item, View view, int position, float x, float y) {
++        return false;
++    }
++}
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramMenuPreviewView.java b/TMessagesProj/src/main/java/org/telegram/ui/PorGramMenuPreviewView.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/PorGramMenuPreviewView.java	1970-01-01 00:00:00.000000000 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramMenuPreviewView.java	2026-12-12 19:27:53.188290612 +0000
+@@ -0,0 +1,102 @@
++package org.telegram.ui;
++
++import static org.telegram.messenger.AndroidUtilities.dp;
++
++import android.content.Context;
++import android.graphics.Canvas;
++import android.graphics.Paint;
++import android.graphics.RectF;
++import android.text.TextPaint;
++import android.view.View;
++
++import org.telegram.messenger.PorGramConfig;
++import org.telegram.ui.ActionBar.Theme;
++
++/**
++ * Live preview of the message menu: blur strength, lift and layout follow the settings.
++ */
++public class PorGramMenuPreviewView extends View {
++
++    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
++    private final TextPaint textPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
++    private final RectF rect = new RectF();
++
++    public PorGramMenuPreviewView(Context context) {
++        super(context);
++        textPaint.setTextSize(dp(14));
++    }
++
++    @Override
++    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
++        setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), dp(300));
++    }
++
++    @Override
++    protected void onDraw(Canvas canvas) {
++        final int w = getMeasuredWidth();
++        final int h = getMeasuredHeight();
++        final boolean blur = PorGramConfig.menuBlur();
++        final int level = PorGramConfig.menuBlurLevel();
++        canvas.drawColor(Theme.getColor(Theme.key_windowBackgroundGray));
++
++        // background chat bubbles: sharp without blur, softer and fainter with a stronger blur
++        final int bubbleAlpha = blur ? Math.max(40, 150 - level * 35) : 170;
++        final float spread = blur ? dp(level * 2) : 0;
++        for (int i = 0; i < 6; i++) {
++            final boolean mine = i % 2 == 1;
++            final float bw = dp(110 + (i * 23) % 60);
++            final float bh = dp(34);
++            final float left = mine ? w - bw - dp(16) : dp(16);
++            final float top = dp(10) + i * dp(46);
++            rect.set(left - spread, top - spread, left + bw + spread, top + bh + spread);
++            paint.setColor(mine ? 0xFF4A90E2 : 0xFFB0B7C3);
++            paint.setAlpha(bubbleAlpha);
++            canvas.drawRoundRect(rect, dp(14) + spread, dp(14) + spread, paint);
++        }
++        if (blur) {
++            paint.setColor(Theme.getColor(Theme.key_windowBackgroundWhite));
++            paint.setAlpha(60 + level * 25);
++            canvas.drawRect(0, 0, w, h, paint);
++        }
++
++        final boolean ios = PorGramConfig.iosMenu();
++        final float lift = PorGramConfig.menuLift() ? 1.06f : 1f;
++        final float cx = w / 2f;
++        final float menuW = dp(170);
++
++        // reactions pill
++        final float reactTop = dp(30);
++        rect.set(cx - dp(120), reactTop, cx + dp(120), reactTop + dp(38));
++        paint.setColor(Theme.getColor(Theme.key_windowBackgroundWhite));
++        paint.setAlpha(0xF0);
++        canvas.drawRoundRect(rect, dp(19), dp(19), paint);
++        final String[] reactions = {"👍", "❤️", "😂", "🔥", "😮"};
++        textPaint.setColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
++        for (int i = 0; i < reactions.length; i++) {
++            canvas.drawText(reactions[i], cx - dp(104) + i * dp(44), reactTop + dp(25), textPaint);
++        }
++
++        // selected message
++        final float msgTop = reactTop + dp(50);
++        final float msgH = dp(44) * lift;
++        final float msgW = dp(190) * lift;
++        rect.set(cx - msgW / 2f, msgTop - (msgH - dp(44)) / 2f, cx + msgW / 2f, msgTop + dp(44) + (msgH - dp(44)) / 2f);
++        paint.setColor(0xFF4A90E2);
++        paint.setAlpha(0xFF);
++        canvas.drawRoundRect(rect, dp(16), dp(16), paint);
++        textPaint.setColor(0xFFFFFFFF);
++        canvas.drawText("Выбранное сообщение", rect.left + dp(14), rect.centerY() + dp(5), textPaint);
++
++        // menu: under the message, or over it when the layout option is off
++        final float menuTop = ios ? msgTop + dp(44) + dp(14) : msgTop + dp(14);
++        rect.set(cx - menuW / 2f, menuTop, cx + menuW / 2f, menuTop + dp(120));
++        paint.setColor(Theme.getColor(Theme.key_windowBackgroundWhite));
++        paint.setAlpha(0xF2);
++        canvas.drawRoundRect(rect, dp(14), dp(14), paint);
++        final String[] items = {"Ответить", "Копировать", "Переслать", "Выбрать несколько"};
++        textPaint.setColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
++        for (int i = 0; i < items.length; i++) {
++            canvas.drawText(items[i], rect.left + dp(14), rect.top + dp(22) + i * dp(26), textPaint);
++        }
++    }
++}
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramRestrictionsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/PorGramRestrictionsActivity.java
 --- a/TMessagesProj/src/main/java/org/telegram/ui/PorGramRestrictionsActivity.java	1970-01-01 00:00:00.000000000 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramRestrictionsActivity.java	2026-12-12 09:14:11.518868505 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramRestrictionsActivity.java	2026-12-12 19:27:53.191381184 +0000
 @@ -0,0 +1,52 @@
 +package org.telegram.ui;
 +
@@ -1451,7 +2524,7 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramRestrictionsActiv
 +}
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramSavingActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/PorGramSavingActivity.java
 --- a/TMessagesProj/src/main/java/org/telegram/ui/PorGramSavingActivity.java	1970-01-01 00:00:00.000000000 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramSavingActivity.java	2026-12-12 09:14:11.516307590 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramSavingActivity.java	2026-12-12 19:27:53.194412106 +0000
 @@ -0,0 +1,52 @@
 +package org.telegram.ui;
 +
@@ -1507,8 +2580,8 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramSavingActivity.ja
 +}
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramSettingsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/PorGramSettingsActivity.java
 --- a/TMessagesProj/src/main/java/org/telegram/ui/PorGramSettingsActivity.java	1970-01-01 00:00:00.000000000 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramSettingsActivity.java	2026-12-12 09:14:11.511012950 +0000
-@@ -0,0 +1,74 @@
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramSettingsActivity.java	2026-12-12 19:27:53.197297149 +0000
+@@ -0,0 +1,83 @@
 +package org.telegram.ui;
 +
 +import android.view.View;
@@ -1523,16 +2596,16 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramSettingsActivity.
 +import java.util.ArrayList;
 +
 +/**
-+ * "Настройки PorGram": cards with colored icons, one per section.
++ * "Настройки VeoraGram": cards with colored icons, one per section.
 + */
 +public class PorGramSettingsActivity extends UniversalFragment {
 +
-+    private static final int ID_GHOST = 1, ID_SAVING = 2, ID_RESTRICT = 3, ID_LOOK = 4, ID_LIST = 5, ID_MENU = 6;
++    private static final int ID_GHOST = 1, ID_SAVING = 2, ID_RESTRICT = 3, ID_LOOK = 4, ID_LIST = 5, ID_MENU = 6, ID_FOLDERS = 7, ID_AUTOREPLY = 8, ID_MEDIA = 9;
 +    private static final int ID_SHADOW_1 = 20, ID_SHADOW_2 = 21, ID_SHADOW_3 = 22;
 +
 +    @Override
 +    protected CharSequence getTitle() {
-+        return "Настройки PorGram";
++        return "Настройки VeoraGram";
 +    }
 +
 +    @Override
@@ -1563,6 +2636,12 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramSettingsActivity.
 +            R.drawable.settings_chat, "Список чатов", "Карточки, скругления, отступы", onOff(PorGramConfig.chatCards())));
 +        items.add(SettingsActivity.SettingCell.Factory.of(ID_MENU, IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom,
 +            R.drawable.settings_sounds, "Меню сообщения", "Размытие фона и подъём сообщения", onOff(PorGramConfig.menuBlur())));
++        items.add(SettingsActivity.SettingCell.Factory.of(ID_AUTOREPLY, IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom,
++            R.drawable.settings_language, "Автоответчик", "Отвечает, пока вас нет на месте", onOff(PorGramConfig.autoReplyEnabled())));
++        items.add(SettingsActivity.SettingCell.Factory.of(ID_MEDIA, IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom,
++            R.drawable.settings_data, "Медиа и кружки", "Видео без звука, кружки 60 fps", ""));
++        items.add(SettingsActivity.SettingCell.Factory.of(ID_FOLDERS, IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom,
++            R.drawable.settings_folders, "Папки", "Автосортировка по типам чатов", ""));
 +        items.add(UItem.asShadow(ID_SHADOW_3, "Настройки применяются сразу. Часть экранов подхватит их после перезахода в чат."));
 +    }
 +
@@ -1575,6 +2654,9 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramSettingsActivity.
 +            case ID_LOOK: presentFragment(new PorGramAppearanceActivity(PorGramAppearanceActivity.PAGE_LOOK)); break;
 +            case ID_LIST: presentFragment(new PorGramAppearanceActivity(PorGramAppearanceActivity.PAGE_LIST)); break;
 +            case ID_MENU: presentFragment(new PorGramAppearanceActivity(PorGramAppearanceActivity.PAGE_MENU)); break;
++            case ID_FOLDERS: presentFragment(new PorGramFoldersActivity()); break;
++            case ID_AUTOREPLY: presentFragment(new PorGramAutoReplyActivity()); break;
++            case ID_MEDIA: presentFragment(new PorGramMediaActivity()); break;
 +        }
 +    }
 +
@@ -1583,10 +2665,67 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramSettingsActivity.
 +        return false;
 +    }
 +}
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramSleepHeaderView.java b/TMessagesProj/src/main/java/org/telegram/ui/PorGramSleepHeaderView.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/PorGramSleepHeaderView.java	1970-01-01 00:00:00.000000000 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramSleepHeaderView.java	2026-12-12 19:27:53.200184986 +0000
+@@ -0,0 +1,45 @@
++package org.telegram.ui;
++
++import static org.telegram.messenger.AndroidUtilities.dp;
++
++import android.content.Context;
++import android.graphics.Canvas;
++import android.graphics.Paint;
++import android.text.TextPaint;
++import android.view.View;
++
++import org.telegram.ui.ActionBar.Theme;
++
++/** Big sleeping emoji with a title, shown on top of the auto reply screen. */
++public class PorGramSleepHeaderView extends View {
++
++    private final TextPaint emojiPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
++    private final TextPaint titlePaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
++    private final TextPaint subPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
++
++    public PorGramSleepHeaderView(Context context) {
++        super(context);
++        emojiPaint.setTextSize(dp(64));
++        emojiPaint.setTextAlign(Paint.Align.CENTER);
++        titlePaint.setTextSize(dp(20));
++        titlePaint.setFakeBoldText(true);
++        titlePaint.setTextAlign(Paint.Align.CENTER);
++        subPaint.setTextSize(dp(14));
++        subPaint.setTextAlign(Paint.Align.CENTER);
++    }
++
++    @Override
++    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
++        setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), dp(190));
++    }
++
++    @Override
++    protected void onDraw(Canvas canvas) {
++        final float cx = getMeasuredWidth() / 2f;
++        titlePaint.setColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
++        subPaint.setColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText));
++        canvas.drawText("\uD83D\uDCA4", cx, dp(84), emojiPaint);
++        canvas.drawText("Автоответчик", cx, dp(130), titlePaint);
++        canvas.drawText("Отвечает, пока вас нет на месте", cx, dp(156), subPaint);
++    }
++}
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java
---- a/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java	2026-12-12 09:14:11.449137460 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java	2026-12-12 09:14:11.451677611 +0000
-@@ -2965,7 +2965,7 @@
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java	2026-12-12 19:27:52.521889825 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java	2026-12-12 19:27:52.527776673 +0000
+@@ -678,6 +678,7 @@
+     private int userInfoRow;
+     private int channelInfoRow;
+     private int usernameRow;
++    private int pgIdRow = -1; // VeoraGram: user id and approximate registration date
+     private int notificationsDividerRow;
+     private int notificationsRow;
+     private int bizHoursRow;
+@@ -2965,7 +2966,7 @@
              flagSecure = null;
          }
          if (layout != null && layout.getParentActivity() != null) {
@@ -1595,16 +2734,85 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java b/T
          }
      }
  
+@@ -5093,6 +5094,13 @@
+                 if (cell.hasImage()) {
+                     onTextDetailCellImageClicked(cell.getImageView());
+                 }
++            } else if (position == pgIdRow) {
++                try {
++                    AndroidUtilities.addToClipboard(String.valueOf(userId));
++                    BulletinFactory.of(ProfileActivity.this).createCopyBulletin("ID скопирован").show();
++                } catch (Exception e) {
++                    FileLog.e(e);
++                }
+             } else if (position == noteRow) {
+                 editNotes(view, position);
+             } else {
+@@ -11566,6 +11574,7 @@
+         locationRow = -1;
+         channelInfoRow = -1;
+         usernameRow = -1;
++        pgIdRow = -1;
+         settingsTimerRow = -1;
+         settingsKeyRow = -1;
+         notificationsDividerRow = -1;
+@@ -11762,6 +11771,9 @@
+                 if (user != null && username != null) {
+                     usernameRow = rowCount++;
+                 }
++                if (user != null && org.telegram.messenger.PorGramConfig.profileId()) {
++                    pgIdRow = rowCount++;
++                }
+                 if (userInfo != null) {
+                     if (userInfo.birthday != null) {
+                         birthdayRow = rowCount++;
+@@ -14321,7 +14333,9 @@
+                     TextDetailCell detailCell = (TextDetailCell) holder.itemView;
+                     boolean containsQr = false;
+                     boolean containsGift = false;
+-                    if (position == birthdayRow) {
++                    if (position == pgIdRow) {
++                        detailCell.setTextAndValue(String.valueOf(userId), "ID, регистрация " + org.telegram.messenger.PorGramProfileInfo.registrationApprox(userId) + " (оценка)", false);
++                    } else if (position == birthdayRow) {
+                         TLRPC.UserFull userFull = getMessagesController().getUserFull(userId);
+                         if (userFull != null && userFull.birthday != null) {
+                             final boolean today = BirthdayController.isToday(userFull);
+@@ -15184,7 +15198,7 @@
+                         position == clearLogsRow || position == switchBackendRow || position == setAvatarRow ||
+                         position == addToGroupButtonRow || position == premiumRow || position == premiumGiftingRow ||
+                         position == businessRow || position == liteModeRow || position == birthdayRow || position == channelRow ||
+-                        position == starsRow || position == tonRow || position == linkedCommunityRow;
++                        position == starsRow || position == tonRow || position == linkedCommunityRow || position == pgIdRow;
+             }
+             if (holder.itemView instanceof UserCell) {
+                 UserCell userCell = (UserCell) holder.itemView;
+@@ -15212,7 +15226,7 @@
+             if (position == infoHeaderRow || position == membersHeaderRow || position == settingsSectionRow2 ||
+                     position == numberSectionRow || position == helpHeaderRow || position == debugHeaderRow || position == botPermissionsHeader) {
+                 return VIEW_TYPE_HEADER;
+-            } else if (position == phoneRow || position == locationRow || position == numberRow || position == birthdayRow) {
++            } else if (position == phoneRow || position == locationRow || position == numberRow || position == birthdayRow || position == pgIdRow) {
+                 return VIEW_TYPE_TEXT_DETAIL;
+             } else if (position == usernameRow || position == setUsernameRow) {
+                 return VIEW_TYPE_TEXT_DETAIL_MULTILINE;
+@@ -16586,6 +16600,7 @@
+             put(++pointer, userInfoRow, sparseIntArray);
+             put(++pointer, channelInfoRow, sparseIntArray);
+             put(++pointer, usernameRow, sparseIntArray);
++            put(++pointer, pgIdRow, sparseIntArray);
+             put(++pointer, notificationsDividerRow, sparseIntArray);
+             put(++pointer, reportDividerRow, sparseIntArray);
+             put(++pointer, notificationsRow, sparseIntArray);
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java
---- a/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java	2026-12-12 09:14:11.417595619 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java	2026-12-12 09:14:11.418721902 +0000
+--- a/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java	2026-12-12 19:27:51.777889798 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java	2026-12-12 19:27:51.782151415 +0000
 @@ -794,6 +794,11 @@
              items.add(UItem.asShadow(null));
          }
  
 +        // PorGram: own section on top of the settings
-+        items.add(SettingCell.Factory.of(101, IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom, R.drawable.settings_privacy, "Настройки PorGram", "Призрак, сообщения, стекло, анимации"));
-+        items.add(SettingCell.Factory.of(100, IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom, R.drawable.settings_features, "О PorGram", "Создатели и возможности мода"));
++        items.add(SettingCell.Factory.of(101, IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom, R.drawable.settings_privacy, "Настройки VeoraGram", "Призрак, сообщения, стекло, анимации"));
++        items.add(SettingCell.Factory.of(100, IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom, R.drawable.settings_features, "О VeoraGram", "Создатели и возможности мода"));
 +        items.add(UItem.asShadow(null));
 +
          items.add(SettingCell.Factory.of(1, IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom, R.drawable.settings_account, getString(R.string.SettingsAccount), getString(R.string.SettingsAccountInfo)));
@@ -1624,8 +2832,8 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java b/
                  presentSettingFragment(new UserInfoActivity());
                  break;
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/Stories/StoriesController.java b/TMessagesProj/src/main/java/org/telegram/ui/Stories/StoriesController.java
---- a/TMessagesProj/src/main/java/org/telegram/ui/Stories/StoriesController.java	2026-12-12 09:14:11.423602554 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/Stories/StoriesController.java	2026-12-12 09:14:11.424826561 +0000
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Stories/StoriesController.java	2026-12-12 19:27:52.085889809 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Stories/StoriesController.java	2026-12-12 19:27:52.091202782 +0000
 @@ -1342,10 +1342,12 @@
              if (!profile) {
                  storiesStorage.updateMaxReadId(dialogId, newReadId);
@@ -1661,8 +2869,8 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/Stories/StoriesControlle
              return true;
          }
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/recyclerview/ChatListItemAnimator.java b/TMessagesProj/src/main/java/org/telegram/ui/recyclerview/ChatListItemAnimator.java
---- a/TMessagesProj/src/main/java/org/telegram/ui/recyclerview/ChatListItemAnimator.java	2026-12-12 09:14:11.485085271 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/recyclerview/ChatListItemAnimator.java	2026-12-12 09:14:11.486056660 +0000
+--- a/TMessagesProj/src/main/java/org/telegram/ui/recyclerview/ChatListItemAnimator.java	2026-12-12 19:27:52.729889832 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/recyclerview/ChatListItemAnimator.java	2026-12-12 19:27:53.065889844 +0000
 @@ -18,6 +18,7 @@
  import androidx.recyclerview.widget.RecyclerView;
  
@@ -1711,3 +2919,15 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/recyclerview/ChatListIte
                          if (view instanceof ChatMessageCell) {
                              ((ChatMessageCell) view).getTransitionParams().messageEntering = false;
                          }
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/utils/settings/SharedSettings.java b/TMessagesProj/src/main/java/org/telegram/utils/settings/SharedSettings.java
+--- a/TMessagesProj/src/main/java/org/telegram/utils/settings/SharedSettings.java	2026-12-12 19:27:53.133889846 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/utils/settings/SharedSettings.java	2026-12-12 19:27:53.137992224 +0000
+@@ -20,7 +20,7 @@
+         EnumSetting.of("round_video_camera_resolution", RoundVideoSession.CameraResolution.HIGH);
+ 
+     public static final EnumSetting<RoundVideoSession.FrameRate> roundVideoFrameRate =
+-        EnumSetting.of("round_video_frame_rate", RoundVideoSession.FrameRate.FPS_30);
++        EnumSetting.of("round_video_frame_rate", RoundVideoSession.FrameRate.FPS_60);
+ 
+     public static final IntSetting roundVideoVideoBitrate =
+         IntSetting.of("round_video_video_bitrate", 1_200_000);

@@ -997,7 +997,8 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/tgnet/TLRPC.java b/TMessage
              deactivated = hasFlag(flags, FLAG_5);
              call_active = hasFlag(flags, FLAG_23);
              call_not_empty = hasFlag(flags, FLAG_24);
--            noforwards = hasFlag(flags, FLAG_25);+            noforwards = hasFlag(flags, FLAG_25) && !org.telegram.messenger.PorGramConfig.bypassNoForwards();
+-            noforwards = hasFlag(flags, FLAG_25);
++            noforwards = hasFlag(flags, FLAG_25) && !org.telegram.messenger.PorGramConfig.bypassNoForwards();
              id = stream.readInt64(exception);
              title = stream.readString(exception);
              photo = ChatPhoto.TLdeserialize(stream, stream.readInt32(exception), exception, allowStrippedThumb);
@@ -1996,7 +1997,8 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramCardsPreviewView.
 +import android.text.TextPaint;
 +import android.view.View;
 +
-+import org.telegram.messenger.PorGramConfig;+import org.telegram.ui.ActionBar.Theme;
++import org.telegram.messenger.PorGramConfig;
++import org.telegram.ui.ActionBar.Theme;
 +
 +/**
 + * Live preview of the chat list cards: radius, gap and side margins follow the settings.

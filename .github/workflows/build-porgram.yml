@@ -41,7 +41,9 @@ jobs:
           sdkmanager "build-tools;36.0.0" "platforms;android-36" "platform-tools" "ndk;27.2.12479018" "cmake;3.22.1"
 
       - name: Apply PorGram patch
-        run: git apply --verbose porgram.patch
+        run: |
+          git apply --check --recount --verbose porgram.patch
+          git apply --recount --verbose porgram.patch
 
       - name: Set own api_id / api_hash
         env:

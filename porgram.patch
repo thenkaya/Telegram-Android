@@ -1,6 +1,61 @@
+diff -ruN a/TMessagesProj/jni/tgnet/ConnectionsManager.cpp b/TMessagesProj/jni/tgnet/ConnectionsManager.cpp
+--- a/TMessagesProj/jni/tgnet/ConnectionsManager.cpp	2026-12-13 08:58:40.073291740 +0000
++++ b/TMessagesProj/jni/tgnet/ConnectionsManager.cpp	2026-12-13 08:58:40.074321584 +0000
+@@ -138,6 +138,7 @@
+ }
+ 
+ ConnectionsManager& ConnectionsManager::getInstance(int32_t instanceNum) {
++    // one native manager per account: up to MAX_ACCOUNT_COUNT (16), every account must have its own
+     switch (instanceNum) {
+         case 0:
+             static ConnectionsManager instance0(0);
+@@ -152,9 +153,42 @@
+             static ConnectionsManager instance3(3);
+             return instance3;
+         case 4:
+-        default:
+             static ConnectionsManager instance4(4);
+             return instance4;
++        case 5:
++            static ConnectionsManager instance5(5);
++            return instance5;
++        case 6:
++            static ConnectionsManager instance6(6);
++            return instance6;
++        case 7:
++            static ConnectionsManager instance7(7);
++            return instance7;
++        case 8:
++            static ConnectionsManager instance8(8);
++            return instance8;
++        case 9:
++            static ConnectionsManager instance9(9);
++            return instance9;
++        case 10:
++            static ConnectionsManager instance10(10);
++            return instance10;
++        case 11:
++            static ConnectionsManager instance11(11);
++            return instance11;
++        case 12:
++            static ConnectionsManager instance12(12);
++            return instance12;
++        case 13:
++            static ConnectionsManager instance13(13);
++            return instance13;
++        case 14:
++            static ConnectionsManager instance14(14);
++            return instance14;
++        case 15:
++        default:
++            static ConnectionsManager instance15(15);
++            return instance15;
+     }
+ }
+ 
 diff -ruN a/TMessagesProj/jni/tgnet/Defines.h b/TMessagesProj/jni/tgnet/Defines.h
---- a/TMessagesProj/jni/tgnet/Defines.h	2026-12-12 19:27:53.274698098 +0000
-+++ b/TMessagesProj/jni/tgnet/Defines.h	2026-12-12 19:27:53.276308297 +0000
+--- a/TMessagesProj/jni/tgnet/Defines.h	2026-12-13 08:58:39.152758693 +0000
++++ b/TMessagesProj/jni/tgnet/Defines.h	2026-12-13 08:58:39.153645075 +0000
 @@ -28,7 +28,7 @@
  #define DOWNLOAD_CONNECTIONS_COUNT 8
  #define UPLOAD_CONNECTIONS_COUNT 8
@@ -10,9 +65,33 @@ diff -ruN a/TMessagesProj/jni/tgnet/Defines.h b/TMessagesProj/jni/tgnet/Defines.
  #define USE_DELEGATE_HOST_RESOLVE
  
  #define USE_IPV4_ONLY 0
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/ApplicationLoader.java b/TMessagesProj/src/main/java/org/telegram/messenger/ApplicationLoader.java
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/ApplicationLoader.java	2026-12-13 08:58:38.173188846 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/ApplicationLoader.java	2026-12-13 08:58:38.174090661 +0000
+@@ -251,6 +251,10 @@
+         SharedPrefsHelper.init(applicationContext);
+         for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) { //TODO improve account
+             UserConfig.getInstance(a).loadConfig();
++            if (a >= 4 && !UserConfig.getInstance(a).isClientActivated()) {
++                // VeoraGram: empty extra account slots are created only when they are needed
++                continue;
++            }
+             MessagesController.getInstance(a);
+             if (a == 0) {
+                 SharedConfig.pushStringStatus = "__FIREBASE_GENERATING_SINCE_" + ConnectionsManager.getInstance(a).getCurrentTime() + "__";
+@@ -273,6 +277,9 @@
+ 
+         MediaController.getInstance();
+         for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) { //TODO improve account
++            if (a >= 4 && !UserConfig.getInstance(a).isClientActivated()) {
++                continue;
++            }
+             ContactsController.getInstance(a).checkAppAccount();
+             DownloadController.getInstance(a);
+         }
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/LiteMode.java b/TMessagesProj/src/main/java/org/telegram/messenger/LiteMode.java
---- a/TMessagesProj/src/main/java/org/telegram/messenger/LiteMode.java	2026-12-12 19:27:51.317213012 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/messenger/LiteMode.java	2026-12-12 19:27:51.318463774 +0000
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/LiteMode.java	2026-12-13 08:58:38.147923077 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/LiteMode.java	2026-12-13 08:58:38.148898833 +0000
 @@ -210,6 +210,9 @@
      }
  
@@ -24,8 +103,8 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/LiteMode.java b/T
              // always enabled for tablets
              return true;
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java
---- a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java	2026-12-12 19:27:51.301889781 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java	2026-12-12 19:27:51.305099504 +0000
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java	2026-12-13 08:58:38.133006412 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java	2026-12-13 08:58:38.137174964 +0000
 @@ -401,6 +401,7 @@
      private int statusRequest;
      private int statusSettingState;
@@ -216,8 +295,8 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesControlle
          LongSparseArray<ArrayList<Integer>> deletedQuickRepliesMessagesFinal = deletedQuickReplyMessages;
          LongSparseArray<ArrayList<Integer>> scheduledDeletedMessagesFinal = scheduledDeletedMessages;
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/NotificationCenter.java b/TMessagesProj/src/main/java/org/telegram/messenger/NotificationCenter.java
---- a/TMessagesProj/src/main/java/org/telegram/messenger/NotificationCenter.java	2026-12-12 19:27:51.311117614 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/messenger/NotificationCenter.java	2026-12-12 19:27:51.312811014 +0000
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/NotificationCenter.java	2026-12-13 08:58:38.141515421 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/NotificationCenter.java	2026-12-13 08:58:38.142461799 +0000
 @@ -393,6 +393,7 @@
      public static final int communityPendingRequestsUpdate = totalEvents++;
      public static final int communitySwitchedCollapsed = totalEvents++;
@@ -227,8 +306,8 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/NotificationCente
      public static boolean alreadyLogged;
  
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/NotificationsController.java b/TMessagesProj/src/main/java/org/telegram/messenger/NotificationsController.java
---- a/TMessagesProj/src/main/java/org/telegram/messenger/NotificationsController.java	2026-12-12 19:27:51.607760145 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/messenger/NotificationsController.java	2026-12-12 19:27:51.609412941 +0000
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/NotificationsController.java	2026-12-13 08:58:38.168088791 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/NotificationsController.java	2026-12-13 08:58:38.169423097 +0000
 @@ -1088,6 +1088,11 @@
      }
  
@@ -243,7 +322,7 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/NotificationsCont
          }
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/PorGramAutoReply.java b/TMessagesProj/src/main/java/org/telegram/messenger/PorGramAutoReply.java
 --- a/TMessagesProj/src/main/java/org/telegram/messenger/PorGramAutoReply.java	1970-01-01 00:00:00.000000000 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/messenger/PorGramAutoReply.java	2026-12-12 19:27:53.151290807 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/PorGramAutoReply.java	2026-12-13 08:58:39.109871275 +0000
 @@ -0,0 +1,149 @@
 +package org.telegram.messenger;
 +
@@ -396,7 +475,7 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/PorGramAutoReply.
 +}
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/PorGramConfig.java b/TMessagesProj/src/main/java/org/telegram/messenger/PorGramConfig.java
 --- a/TMessagesProj/src/main/java/org/telegram/messenger/PorGramConfig.java	1970-01-01 00:00:00.000000000 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/messenger/PorGramConfig.java	2026-12-12 19:27:53.154287992 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/PorGramConfig.java	2026-12-13 08:58:39.112450505 +0000
 @@ -0,0 +1,322 @@
 +package org.telegram.messenger;
 +
@@ -722,7 +801,7 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/PorGramConfig.jav
 +}
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/PorGramMessagesStore.java b/TMessagesProj/src/main/java/org/telegram/messenger/PorGramMessagesStore.java
 --- a/TMessagesProj/src/main/java/org/telegram/messenger/PorGramMessagesStore.java	1970-01-01 00:00:00.000000000 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/messenger/PorGramMessagesStore.java	2026-12-12 19:27:53.157387394 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/PorGramMessagesStore.java	2026-12-13 08:58:39.115065917 +0000
 @@ -0,0 +1,145 @@
 +package org.telegram.messenger;
 +
@@ -871,7 +950,7 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/PorGramMessagesSt
 +}
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/PorGramProfileInfo.java b/TMessagesProj/src/main/java/org/telegram/messenger/PorGramProfileInfo.java
 --- a/TMessagesProj/src/main/java/org/telegram/messenger/PorGramProfileInfo.java	1970-01-01 00:00:00.000000000 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/messenger/PorGramProfileInfo.java	2026-12-12 19:27:53.161061713 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/PorGramProfileInfo.java	2026-12-13 08:58:39.117535895 +0000
 @@ -0,0 +1,68 @@
 +package org.telegram.messenger;
 +
@@ -942,8 +1021,8 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/PorGramProfileInf
 +    }
 +}
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java b/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java
---- a/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java	2026-12-12 19:27:51.601026319 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java	2026-12-12 19:27:51.603031260 +0000
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java	2026-12-13 08:58:38.162349373 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java	2026-12-13 08:58:38.164101935 +0000
 @@ -11462,7 +11462,7 @@
                              if (cover == null && info.coverPhoto != null) {
                                  cover = new ImageLoader.PhotoSizeFromPhoto(info.coverPhoto);
@@ -965,8 +1044,8 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelpe
                              videoEditedInfo.originalWidth = attributeVideo.w;
                              videoEditedInfo.originalHeight = attributeVideo.h;
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/SharedConfig.java b/TMessagesProj/src/main/java/org/telegram/messenger/SharedConfig.java
---- a/TMessagesProj/src/main/java/org/telegram/messenger/SharedConfig.java	2026-12-12 19:27:51.322851783 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/messenger/SharedConfig.java	2026-12-12 19:27:51.585889791 +0000
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/SharedConfig.java	2026-12-13 08:58:38.153154574 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/SharedConfig.java	2026-12-13 08:58:38.154104575 +0000
 @@ -1732,7 +1732,7 @@
      }
  
@@ -977,8 +1056,8 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/SharedConfig.java
  
      public static boolean chatBlurEnabled() {
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/UserConfig.java b/TMessagesProj/src/main/java/org/telegram/messenger/UserConfig.java
---- a/TMessagesProj/src/main/java/org/telegram/messenger/UserConfig.java	2026-12-12 19:27:51.595080879 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/messenger/UserConfig.java	2026-12-12 19:27:51.596549426 +0000
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/UserConfig.java	2026-12-13 08:58:38.157707130 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/UserConfig.java	2026-12-13 08:58:38.158629822 +0000
 @@ -25,8 +25,8 @@
  public class UserConfig extends BaseController {
  
@@ -991,8 +1070,8 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/UserConfig.java b
      private final Object sync = new Object();
      private volatile boolean configLoaded;
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/tgnet/TLRPC.java b/TMessagesProj/src/main/java/org/telegram/tgnet/TLRPC.java
---- a/TMessagesProj/src/main/java/org/telegram/tgnet/TLRPC.java	2026-12-12 19:27:53.142805555 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/tgnet/TLRPC.java	2026-12-12 19:27:53.147309848 +0000
+--- a/TMessagesProj/src/main/java/org/telegram/tgnet/TLRPC.java	2026-12-13 08:58:39.101006447 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/tgnet/TLRPC.java	2026-12-13 08:58:39.106219928 +0000
 @@ -40277,7 +40277,7 @@
              deactivated = hasFlag(flags, FLAG_5);
              call_active = hasFlag(flags, FLAG_23);
@@ -1165,8 +1244,8 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/tgnet/TLRPC.java b/TMessage
              flags2 = stream.readInt32(exception);
              offline = hasFlag(flags2, FLAG_1);
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java
---- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java	2026-12-12 19:27:52.377889819 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java	2026-12-12 19:27:52.383761471 +0000
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java	2026-12-13 08:58:38.833006437 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java	2026-12-13 08:58:38.837539654 +0000
 @@ -15726,6 +15726,9 @@
              }
          }
@@ -1178,8 +1257,8 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.ja
              timeString = formatString(R.string.ScheduledTimeApprox, timeString);
          }
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/Cells/DialogCell.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/DialogCell.java
---- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/DialogCell.java	2026-12-12 19:27:52.390125272 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/DialogCell.java	2026-12-12 19:27:52.392106646 +0000
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/DialogCell.java	2026-12-13 08:58:38.842358309 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/DialogCell.java	2026-12-13 08:58:38.843594419 +0000
 @@ -4892,7 +4892,7 @@
              canvas.restore();
          }
@@ -1190,8 +1269,8 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/Cells/DialogCell.java b/
              if (fullSeparator || currentDialogFolderId != 0 && archiveHidden && !fullSeparator2 || fullSeparator2 && !archiveHidden) {
                  left = 0;
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
---- a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java	2026-12-12 19:27:51.741889797 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java	2026-12-12 19:27:51.747459434 +0000
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java	2026-12-13 08:58:38.317006419 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java	2026-12-13 08:58:38.322035590 +0000
 @@ -1079,6 +1079,7 @@
      public ActionBarPopupWindow scrimPopupWindow;
      private boolean scrimPopupWindowHideDimOnDismiss = true;
@@ -1379,8 +1458,8 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMes
  
      private boolean showWelcomeMessageRevertOption(MessageObject messageObject) {
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java
---- a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java	2026-12-12 19:27:52.633889829 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java	2026-12-12 19:27:52.641318411 +0000
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java	2026-12-13 08:58:38.868298012 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java	2026-12-13 08:58:38.870759690 +0000
 @@ -19839,6 +19839,28 @@
  
          public static final float INFINITE_LOADING = -3f;
@@ -1442,8 +1521,8 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityE
          }
  
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/Components/ScrimOptions.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/ScrimOptions.java
---- a/TMessagesProj/src/main/java/org/telegram/ui/Components/ScrimOptions.java	2026-12-12 19:27:52.685889830 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/ScrimOptions.java	2026-12-12 19:27:52.690356656 +0000
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/ScrimOptions.java	2026-12-13 08:58:38.941006441 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/ScrimOptions.java	2026-12-13 08:58:38.944277084 +0000
 @@ -364,7 +364,7 @@
  
              bitmap.recycle();
@@ -1454,8 +1533,8 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/Components/ScrimOptions.
  
      public static void makeGlobalBlurBitmaps(View cutToContainer, Utilities.Callback2<Bitmap, Bitmap> bitmaps) {
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java
---- a/TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java	2026-12-12 19:27:52.625889828 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java	2026-12-12 19:27:52.630859241 +0000
+--- a/TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java	2026-12-13 08:58:38.861644341 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java	2026-12-13 08:58:38.863576349 +0000
 @@ -4298,6 +4298,10 @@
              };
              viewPage.layoutManager.setOrientation(LinearLayoutManager.VERTICAL);
@@ -1468,8 +1547,8 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java b/T
              viewPage.addView(viewPage.listView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
              viewPage.listView.setOnItemClickListener((view, position, x, y) -> {
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/EmojiAnimationsOverlay.java b/TMessagesProj/src/main/java/org/telegram/ui/EmojiAnimationsOverlay.java
---- a/TMessagesProj/src/main/java/org/telegram/ui/EmojiAnimationsOverlay.java	2026-12-12 19:27:52.333889818 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/EmojiAnimationsOverlay.java	2026-12-12 19:27:52.341337633 +0000
+--- a/TMessagesProj/src/main/java/org/telegram/ui/EmojiAnimationsOverlay.java	2026-12-13 08:58:38.789006435 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/EmojiAnimationsOverlay.java	2026-12-13 08:58:38.794129008 +0000
 @@ -907,6 +907,10 @@
          }
          interaction.interaction.data = jsonObject.toString();
@@ -1482,8 +1561,8 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/EmojiAnimationsOverlay.j
          if (threadMsgId != 0) {
              req.top_msg_id = (int) threadMsgId;
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java b/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java
---- a/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java	2026-12-12 19:27:52.534313089 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java	2026-12-12 19:27:52.617889828 +0000
+--- a/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java	2026-12-13 08:58:38.854780534 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java	2026-12-13 08:58:38.857237795 +0000
 @@ -17579,7 +17579,7 @@
                  WindowManager.LayoutParams.FLAG_LAYOUT_INSET_DECOR |
                  WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM |
@@ -1495,7 +1574,7 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java b/TMess
                  (messageObject.messageOwner != null && messageObject.messageOwner.noforwards)) || messageObject != null && messageObject.hasRevealedExtendedMedia() ||
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramAboutActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/PorGramAboutActivity.java
 --- a/TMessagesProj/src/main/java/org/telegram/ui/PorGramAboutActivity.java	1970-01-01 00:00:00.000000000 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramAboutActivity.java	2026-12-12 19:27:53.164050048 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramAboutActivity.java	2026-12-13 08:58:39.120150876 +0000
 @@ -0,0 +1,88 @@
 +package org.telegram.ui;
 +
@@ -1587,7 +1666,7 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramAboutActivity.jav
 +}
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramAppearanceActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/PorGramAppearanceActivity.java
 --- a/TMessagesProj/src/main/java/org/telegram/ui/PorGramAppearanceActivity.java	1970-01-01 00:00:00.000000000 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramAppearanceActivity.java	2026-12-12 19:27:53.166897538 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramAppearanceActivity.java	2026-12-13 08:58:39.122636266 +0000
 @@ -0,0 +1,150 @@
 +package org.telegram.ui;
 +
@@ -1741,7 +1820,7 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramAppearanceActivit
 +}
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramAutoReplyActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/PorGramAutoReplyActivity.java
 --- a/TMessagesProj/src/main/java/org/telegram/ui/PorGramAutoReplyActivity.java	1970-01-01 00:00:00.000000000 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramAutoReplyActivity.java	2026-12-12 19:27:53.169815366 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramAutoReplyActivity.java	2026-12-13 08:58:39.125161376 +0000
 @@ -0,0 +1,239 @@
 +package org.telegram.ui;
 +
@@ -1984,7 +2063,7 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramAutoReplyActivity
 +}
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramCardsPreviewView.java b/TMessagesProj/src/main/java/org/telegram/ui/PorGramCardsPreviewView.java
 --- a/TMessagesProj/src/main/java/org/telegram/ui/PorGramCardsPreviewView.java	1970-01-01 00:00:00.000000000 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramCardsPreviewView.java	2026-12-12 19:27:53.172842748 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramCardsPreviewView.java	2026-12-13 08:58:39.127683861 +0000
 @@ -0,0 +1,93 @@
 +package org.telegram.ui;
 +
@@ -2081,7 +2160,7 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramCardsPreviewView.
 +}
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramChatCardsDecoration.java b/TMessagesProj/src/main/java/org/telegram/ui/PorGramChatCardsDecoration.java
 --- a/TMessagesProj/src/main/java/org/telegram/ui/PorGramChatCardsDecoration.java	1970-01-01 00:00:00.000000000 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramChatCardsDecoration.java	2026-12-12 19:27:53.176301145 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramChatCardsDecoration.java	2026-12-13 08:58:39.130184197 +0000
 @@ -0,0 +1,75 @@
 +package org.telegram.ui;
 +
@@ -2160,7 +2239,7 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramChatCardsDecorati
 +}
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramFoldersActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/PorGramFoldersActivity.java
 --- a/TMessagesProj/src/main/java/org/telegram/ui/PorGramFoldersActivity.java	1970-01-01 00:00:00.000000000 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramFoldersActivity.java	2026-12-12 19:27:53.179230405 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramFoldersActivity.java	2026-12-13 08:58:39.132715315 +0000
 @@ -0,0 +1,81 @@
 +package org.telegram.ui;
 +
@@ -2245,7 +2324,7 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramFoldersActivity.j
 +}
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramGhostActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/PorGramGhostActivity.java
 --- a/TMessagesProj/src/main/java/org/telegram/ui/PorGramGhostActivity.java	1970-01-01 00:00:00.000000000 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramGhostActivity.java	2026-12-12 19:27:53.182291977 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramGhostActivity.java	2026-12-13 08:58:39.135274423 +0000
 @@ -0,0 +1,68 @@
 +package org.telegram.ui;
 +
@@ -2317,7 +2396,7 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramGhostActivity.jav
 +}
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramMediaActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/PorGramMediaActivity.java
 --- a/TMessagesProj/src/main/java/org/telegram/ui/PorGramMediaActivity.java	1970-01-01 00:00:00.000000000 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramMediaActivity.java	2026-12-12 19:27:53.185285748 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramMediaActivity.java	2026-12-13 08:58:39.137730009 +0000
 @@ -0,0 +1,43 @@
 +package org.telegram.ui;
 +
@@ -2364,7 +2443,7 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramMediaActivity.jav
 +}
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramMenuPreviewView.java b/TMessagesProj/src/main/java/org/telegram/ui/PorGramMenuPreviewView.java
 --- a/TMessagesProj/src/main/java/org/telegram/ui/PorGramMenuPreviewView.java	1970-01-01 00:00:00.000000000 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramMenuPreviewView.java	2026-12-12 19:27:53.188290612 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramMenuPreviewView.java	2026-12-13 08:58:39.140392767 +0000
 @@ -0,0 +1,102 @@
 +package org.telegram.ui;
 +
@@ -2470,7 +2549,7 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramMenuPreviewView.j
 +}
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramRestrictionsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/PorGramRestrictionsActivity.java
 --- a/TMessagesProj/src/main/java/org/telegram/ui/PorGramRestrictionsActivity.java	1970-01-01 00:00:00.000000000 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramRestrictionsActivity.java	2026-12-12 19:27:53.191381184 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramRestrictionsActivity.java	2026-12-13 08:58:39.142852226 +0000
 @@ -0,0 +1,52 @@
 +package org.telegram.ui;
 +
@@ -2526,7 +2605,7 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramRestrictionsActiv
 +}
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramSavingActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/PorGramSavingActivity.java
 --- a/TMessagesProj/src/main/java/org/telegram/ui/PorGramSavingActivity.java	1970-01-01 00:00:00.000000000 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramSavingActivity.java	2026-12-12 19:27:53.194412106 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramSavingActivity.java	2026-12-13 08:58:39.145386560 +0000
 @@ -0,0 +1,52 @@
 +package org.telegram.ui;
 +
@@ -2582,7 +2661,7 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramSavingActivity.ja
 +}
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramSettingsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/PorGramSettingsActivity.java
 --- a/TMessagesProj/src/main/java/org/telegram/ui/PorGramSettingsActivity.java	1970-01-01 00:00:00.000000000 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramSettingsActivity.java	2026-12-12 19:27:53.197297149 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramSettingsActivity.java	2026-12-13 08:58:39.147897942 +0000
 @@ -0,0 +1,83 @@
 +package org.telegram.ui;
 +
@@ -2669,7 +2748,7 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramSettingsActivity.
 +}
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramSleepHeaderView.java b/TMessagesProj/src/main/java/org/telegram/ui/PorGramSleepHeaderView.java
 --- a/TMessagesProj/src/main/java/org/telegram/ui/PorGramSleepHeaderView.java	1970-01-01 00:00:00.000000000 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramSleepHeaderView.java	2026-12-12 19:27:53.200184986 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PorGramSleepHeaderView.java	2026-12-13 08:58:39.150354505 +0000
 @@ -0,0 +1,45 @@
 +package org.telegram.ui;
 +
@@ -2717,8 +2796,8 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/PorGramSleepHeaderView.j
 +    }
 +}
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java
---- a/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java	2026-12-12 19:27:52.521889825 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java	2026-12-12 19:27:52.527776673 +0000
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java	2026-12-13 08:58:38.847748799 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java	2026-12-13 08:58:38.849947477 +0000
 @@ -678,6 +678,7 @@
      private int userInfoRow;
      private int channelInfoRow;
@@ -2806,8 +2885,8 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java b/T
              put(++pointer, reportDividerRow, sparseIntArray);
              put(++pointer, notificationsRow, sparseIntArray);
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java
---- a/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java	2026-12-12 19:27:51.777889798 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java	2026-12-12 19:27:51.782151415 +0000
+--- a/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java	2026-12-13 08:58:38.449006423 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java	2026-12-13 08:58:38.451501239 +0000
 @@ -794,6 +794,11 @@
              items.add(UItem.asShadow(null));
          }
@@ -2834,8 +2913,8 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java b/
                  presentSettingFragment(new UserInfoActivity());
                  break;
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/Stories/StoriesController.java b/TMessagesProj/src/main/java/org/telegram/ui/Stories/StoriesController.java
---- a/TMessagesProj/src/main/java/org/telegram/ui/Stories/StoriesController.java	2026-12-12 19:27:52.085889809 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/Stories/StoriesController.java	2026-12-12 19:27:52.091202782 +0000
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Stories/StoriesController.java	2026-12-13 08:58:38.625006430 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Stories/StoriesController.java	2026-12-13 08:58:38.629173624 +0000
 @@ -1342,10 +1342,12 @@
              if (!profile) {
                  storiesStorage.updateMaxReadId(dialogId, newReadId);
@@ -2871,8 +2950,8 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/Stories/StoriesControlle
              return true;
          }
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/recyclerview/ChatListItemAnimator.java b/TMessagesProj/src/main/java/org/telegram/ui/recyclerview/ChatListItemAnimator.java
---- a/TMessagesProj/src/main/java/org/telegram/ui/recyclerview/ChatListItemAnimator.java	2026-12-12 19:27:52.729889832 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/recyclerview/ChatListItemAnimator.java	2026-12-12 19:27:53.065889844 +0000
+--- a/TMessagesProj/src/main/java/org/telegram/ui/recyclerview/ChatListItemAnimator.java	2026-12-13 08:58:38.981006442 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/ui/recyclerview/ChatListItemAnimator.java	2026-12-13 08:58:38.986262632 +0000
 @@ -18,6 +18,7 @@
  import androidx.recyclerview.widget.RecyclerView;
  
@@ -2922,8 +3001,8 @@ diff -ruN a/TMessagesProj/src/main/java/org/telegram/ui/recyclerview/ChatListIte
                              ((ChatMessageCell) view).getTransitionParams().messageEntering = false;
                          }
 diff -ruN a/TMessagesProj/src/main/java/org/telegram/utils/settings/SharedSettings.java b/TMessagesProj/src/main/java/org/telegram/utils/settings/SharedSettings.java
---- a/TMessagesProj/src/main/java/org/telegram/utils/settings/SharedSettings.java	2026-12-12 19:27:53.133889846 +0000
-+++ b/TMessagesProj/src/main/java/org/telegram/utils/settings/SharedSettings.java	2026-12-12 19:27:53.137992224 +0000
+--- a/TMessagesProj/src/main/java/org/telegram/utils/settings/SharedSettings.java	2026-12-13 08:58:39.057006445 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/utils/settings/SharedSettings.java	2026-12-13 08:58:39.060791560 +0000
 @@ -20,7 +20,7 @@
          EnumSetting.of("round_video_camera_resolution", RoundVideoSession.CameraResolution.HIGH);
  

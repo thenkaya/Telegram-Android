@@ -1,0 +1,371 @@
+diff -ruN a/TMessagesProj/jni/tgnet/ConnectionsManager.cpp b/TMessagesProj/jni/tgnet/ConnectionsManager.cpp
+--- a/TMessagesProj/jni/tgnet/ConnectionsManager.cpp	2026-12-08 06:00:12.000000000 +0000
++++ b/TMessagesProj/jni/tgnet/ConnectionsManager.cpp	2026-12-13 08:58:23.007414563 +0000
+@@ -138,6 +138,7 @@
+ }
+ 
+ ConnectionsManager& ConnectionsManager::getInstance(int32_t instanceNum) {
++    // one native manager per account: up to MAX_ACCOUNT_COUNT (16), every account must have its own
+     switch (instanceNum) {
+         case 0:
+             static ConnectionsManager instance0(0);
+@@ -152,9 +153,42 @@
+             static ConnectionsManager instance3(3);
+             return instance3;
+         case 4:
+-        default:
+             static ConnectionsManager instance4(4);
+             return instance4;
++        case 5:
++            static ConnectionsManager instance5(5);
++            return instance5;
++        case 6:
++            static ConnectionsManager instance6(6);
++            return instance6;
++        case 7:
++            static ConnectionsManager instance7(7);
++            return instance7;
++        case 8:
++            static ConnectionsManager instance8(8);
++            return instance8;
++        case 9:
++            static ConnectionsManager instance9(9);
++            return instance9;
++        case 10:
++            static ConnectionsManager instance10(10);
++            return instance10;
++        case 11:
++            static ConnectionsManager instance11(11);
++            return instance11;
++        case 12:
++            static ConnectionsManager instance12(12);
++            return instance12;
++        case 13:
++            static ConnectionsManager instance13(13);
++            return instance13;
++        case 14:
++            static ConnectionsManager instance14(14);
++            return instance14;
++        case 15:
++        default:
++            static ConnectionsManager instance15(15);
++            return instance15;
+     }
+ }
+ 
+diff -ruN a/TMessagesProj/jni/tgnet/Defines.h b/TMessagesProj/jni/tgnet/Defines.h
+--- a/TMessagesProj/jni/tgnet/Defines.h	2026-12-08 06:00:12.000000000 +0000
++++ b/TMessagesProj/jni/tgnet/Defines.h	2026-12-12 14:04:46.960422826 +0000
+@@ -28,7 +28,7 @@
+ #define DOWNLOAD_CONNECTIONS_COUNT 8
+ #define UPLOAD_CONNECTIONS_COUNT 8
+ #define CONNECTION_BACKGROUND_KEEP_TIME 10000
+-#define MAX_ACCOUNT_COUNT 5
++#define MAX_ACCOUNT_COUNT 16
+ #define USE_DELEGATE_HOST_RESOLVE
+ 
+ #define USE_IPV4_ONLY 0
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/ApplicationLoader.java b/TMessagesProj/src/main/java/org/telegram/messenger/ApplicationLoader.java
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/ApplicationLoader.java	2026-12-08 06:00:12.000000000 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/ApplicationLoader.java	2026-12-13 08:58:37.962701381 +0000
+@@ -251,6 +251,10 @@
+         SharedPrefsHelper.init(applicationContext);
+         for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) { //TODO improve account
+             UserConfig.getInstance(a).loadConfig();
++            if (a >= 4 && !UserConfig.getInstance(a).isClientActivated()) {
++                // VeoraGram: empty extra account slots are created only when they are needed
++                continue;
++            }
+             MessagesController.getInstance(a);
+             if (a == 0) {
+                 SharedConfig.pushStringStatus = "__FIREBASE_GENERATING_SINCE_" + ConnectionsManager.getInstance(a).getCurrentTime() + "__";
+@@ -273,6 +277,9 @@
+ 
+         MediaController.getInstance();
+         for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) { //TODO improve account
++            if (a >= 4 && !UserConfig.getInstance(a).isClientActivated()) {
++                continue;
++            }
+             ContactsController.getInstance(a).checkAppAccount();
+             DownloadController.getInstance(a);
+         }
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/LiteMode.java b/TMessagesProj/src/main/java/org/telegram/messenger/LiteMode.java
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/LiteMode.java	2026-12-08 06:00:12.000000000 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/LiteMode.java	2026-12-11 19:33:25.843032453 +0000
+@@ -210,6 +210,9 @@
+     }
+ 
+     public static boolean isEnabled(int flag) {
++        if (PorGramConfig.forceGlass() && (flag == FLAG_LIQUID_GLASS || flag == FLAG_CHAT_BLUR && isBlurSupported())) {
++            return true;
++        }
+         if (flag == FLAG_CHAT_FORUM_TWOCOLUMN && AndroidUtilities.isTablet()) {
+             // always enabled for tablets
+             return true;
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/MessageObject.java b/TMessagesProj/src/main/java/org/telegram/messenger/MessageObject.java
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/MessageObject.java	2026-12-08 06:00:12.000000000 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/MessageObject.java	2026-12-13 18:52:21.642883236 +0000
+@@ -11993,7 +11993,8 @@
+     public boolean canForwardMessage() {
+         if (isQuickReply()) return false;
+         if (type == TYPE_GIFT_STARS || type == TYPE_GIFT_THEME_UPDATE || type == TYPE_SUGGEST_BIRTHDAY || type == TYPE_GIFT_OFFER || type == TYPE_SHARING_OFFER || type == TYPE_COMMUNITY_CHANGED) return false;
+-        return !(messageOwner instanceof TLRPC.TL_message_secret) && !needDrawBluredPreview() && !isLiveLocation() && type != MessageObject.TYPE_PHONE_CALL && !isSponsored() && !messageOwner.noforwards;
++        final boolean secretAllowed = messageOwner instanceof TLRPC.TL_message_secret && PorGramConfig.bypassNoForwards() && type == MessageObject.TYPE_TEXT;
++        return (!(messageOwner instanceof TLRPC.TL_message_secret) || secretAllowed) && !needDrawBluredPreview() && !isLiveLocation() && type != MessageObject.TYPE_PHONE_CALL && !isSponsored() && !messageOwner.noforwards;
+     }
+ 
+     public boolean canEditMedia() {
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java	2026-12-08 06:00:12.000000000 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java	2026-12-13 18:52:21.634809057 +0000
+@@ -401,6 +401,7 @@
+     private int statusRequest;
+     private int statusSettingState;
+     private boolean offlineSent;
++    private long porgramLastOffline;
+     private String uploadingAvatar;
+     private final LongSparseArray<ArrayList<MessageObject>> welcomeMessages = new LongSparseArray<>();
+ 
+@@ -8640,6 +8641,102 @@
+         });
+     }
+ 
++    /**
++     * PorGram: messages deleted on the server are kept. Channel messages are marked at once,
++     * private/group ones are found in the local database first. Whatever can't be kept
++     * (bots, messages that were never stored) is deleted as usual.
++     */
++    private LongSparseArray<ArrayList<Integer>> porgramKeepDeleted(LongSparseArray<ArrayList<Integer>> src) {
++        final int account = currentAccount;
++        final int now = getConnectionsManager().getCurrentTime();
++        final PorGramMessagesStore store = PorGramMessagesStore.get();
++        ArrayList<Integer> privateIds = null;
++        for (int a = 0, size = src.size(); a < size; a++) {
++            long key = src.keyAt(a);
++            ArrayList<Integer> ids = src.valueAt(a);
++            if (ids == null) {
++                continue;
++            }
++            if (key == 0) {
++                privateIds = new ArrayList<>(ids);
++            } else {
++                for (int b = 0; b < ids.size(); b++) {
++                    store.markDeleted(account, key, ids.get(b), now);
++                }
++            }
++        }
++        final ArrayList<Integer> lookup = privateIds;
++        getMessagesStorage().getStorageQueue().postRunnable(() -> {
++            final ArrayList<Integer> toDelete = new ArrayList<>();
++            if (lookup != null) {
++                java.util.HashSet<Integer> found = new java.util.HashSet<>();
++                try {
++                    org.telegram.SQLite.SQLiteCursor cursor = getMessagesStorage().getDatabase().queryFinalized("SELECT mid, uid FROM messages_v2 WHERE mid IN (" + android.text.TextUtils.join(",", lookup) + ") AND is_channel = 0");
++                    while (cursor.next()) {
++                        int mid = cursor.intValue(0);
++                        long uid = cursor.longValue(1);
++                        TLRPC.User user = uid > 0 ? getUser(uid) : null;
++                        if (user != null && user.bot) {
++                            continue;
++                        }
++                        found.add(mid);
++                        store.markDeleted(account, uid, mid, now);
++                    }
++                    cursor.dispose();
++                } catch (Exception e) {
++                    FileLog.e(e);
++                }
++                for (int a = 0; a < lookup.size(); a++) {
++                    if (!found.contains(lookup.get(a))) {
++                        toDelete.add(lookup.get(a));
++                    }
++                }
++            }
++            if (!toDelete.isEmpty()) {
++                ArrayList<Long> dialogIds = getMessagesStorage().markMessagesAsDeleted(0, toDelete, false, true, 0, 0);
++                getMessagesStorage().updateDialogsWithDeletedMessages(0, 0, toDelete, dialogIds);
++            }
++            AndroidUtilities.runOnUIThread(() -> {
++                if (!toDelete.isEmpty()) {
++                    getNotificationCenter().postNotificationName(NotificationCenter.messagesDeleted, toDelete, 0L, false);
++                }
++                getNotificationCenter().postNotificationName(NotificationCenter.porgramMessagesChanged);
++            });
++        });
++        return null;
++    }
++
++    /** PorGram: remembers the text a message had before the edit. */
++    private void porgramSaveEditHistory(final TLRPC.Message newMessage) {
++        final int account = currentAccount;
++        final long dialogId = newMessage.dialog_id;
++        final int mid = newMessage.id;
++        final String newText = newMessage.message == null ? "" : newMessage.message;
++        final int editDate = newMessage.edit_date;
++        getMessagesStorage().getStorageQueue().postRunnable(() -> {
++            try {
++                org.telegram.SQLite.SQLiteCursor cursor = getMessagesStorage().getDatabase().queryFinalized(String.format(Locale.US, "SELECT data FROM messages_v2 WHERE mid = %d AND uid = %d", mid, dialogId));
++                if (cursor.next()) {
++                    org.telegram.tgnet.NativeByteBuffer data = cursor.byteBufferValue(0);
++                    if (data != null) {
++                        TLRPC.Message old = TLRPC.Message.TLdeserialize(data, data.readInt32(false), false);
++                        data.reuse();
++                        if (old != null) {
++                            String oldText = old.message == null ? "" : old.message;
++                            if (oldText.length() > 0 && !oldText.equals(newText)) {
++                                PorGramMessagesStore.get().addEdit(account, dialogId, mid, editDate, oldText);
++                            }
++                        }
++                    }
++                }
++                cursor.dispose();
++            } catch (Exception e) {
++                FileLog.e(e);
++            }
++            AndroidUtilities.runOnUIThread(() -> getNotificationCenter().postNotificationName(NotificationCenter.porgramMessagesChanged));
++        });
++    }
++
+     public void updateTimerProc() {
+         long currentTime = System.currentTimeMillis();
+ 
+@@ -8648,7 +8745,16 @@
+         SimBindController.getInstance(currentAccount).onTimerTick();
+ 
+         if (getUserConfig().isClientActivated()) {
+-            if (!ignoreSetOnline && getConnectionsManager().getPauseTime() == 0 && ApplicationLoader.isScreenOn && !ApplicationLoader.mainInterfacePausedStageQueue) {
++            if (PorGramConfig.noOnline()) {
++                // PorGram ghost mode: "online" is never sent; "offline" is repeated so that
++                // the server doesn't keep us online after sending a message or from another session
++                if (Math.abs(currentTime - porgramLastOffline) >= 20000) {
++                    porgramLastOffline = currentTime;
++                    TL_account.updateStatus ghostReq = new TL_account.updateStatus();
++                    ghostReq.offline = true;
++                    getConnectionsManager().sendRequest(ghostReq, (response, error) -> {});
++                }
++            } else if (!ignoreSetOnline && getConnectionsManager().getPauseTime() == 0 && ApplicationLoader.isScreenOn && !ApplicationLoader.mainInterfacePausedStageQueue) {
+                 if (ApplicationLoader.mainInterfacePausedStageQueueTime != 0 && Math.abs(ApplicationLoader.mainInterfacePausedStageQueueTime - System.currentTimeMillis()) > 1000) {
+                     if (statusSettingState != 1 && (lastStatusUpdateTime == 0 || Math.abs(System.currentTimeMillis() - lastStatusUpdateTime) >= 55000 || offlineSent)) {
+                         statusSettingState = 1;
+@@ -9519,6 +9625,9 @@
+     }
+ 
+     public boolean sendTyping(long dialogId, long threadMsgId, int action, String emojicon, int classGuid) {
++        if (PorGramConfig.noTyping()) {
++            return false;
++        }
+         if (action < 0 || action >= sendingTypings.length || dialogId == 0) {
+             return false;
+         }
+@@ -12575,7 +12684,7 @@
+         getNotificationCenter().postNotificationName(NotificationCenter.messagesReadContent, dialogId, arrayList);
+         if (messageObject.getId() < 0) {
+             markMessageAsRead(messageObject.getDialogId(), messageObject.messageOwner.random_id, Integer.MIN_VALUE);
+-        } else {
++        } else if (!PorGramConfig.noRead()) {
+             if (messageObject.messageOwner.peer_id.channel_id != 0) {
+                 TLRPC.TL_channels_readMessageContents req = new TLRPC.TL_channels_readMessageContents();
+                 req.channel = getInputChannel(messageObject.messageOwner.peer_id.channel_id);
+@@ -12601,6 +12710,9 @@
+ 
+     public void markMentionMessageAsRead(int mid, long channelId, long did) {
+         getMessagesStorage().markMentionMessageAsRead(-channelId, mid, did);
++        if (PorGramConfig.noRead()) {
++            return;
++        }
+         if (channelId != 0) {
+             TLRPC.TL_channels_readMessageContents req = new TLRPC.TL_channels_readMessageContents();
+             req.channel = getInputChannel(channelId);
+@@ -12725,6 +12837,10 @@
+     }
+ 
+     private void completeReadTask(ReadTask task) {
++        if (PorGramConfig.noRead()) {
++            // PorGram ghost mode: the server is not told that the history was read
++            return;
++        }
+         if (task.replyId != 0 && task.monoForumPeerId == 0) {
+             TLRPC.TL_messages_readDiscussion req = new TLRPC.TL_messages_readDiscussion();
+             req.msg_id = (int) task.replyId;
+@@ -15416,7 +15532,7 @@
+                 }
+                 dids.add(dialog.id);
+                 pinned.add(dialog.pinnedNum);
+-                if (!DialogObject.isEncryptedDialog(dialog.id)) {
++                if (!DialogObject.isEncryptedDialog(dialog.id) && !PorGramLocalPins.contains(currentAccount, dialog.id)) {
+                     TLRPC.InputPeer inputPeer = getInputPeer(dialog.id);
+                     TLRPC.Chat chat = getMessagesController().getChat(-dialog.id);
+                     if (ChatObject.isCommunity(chat)) {
+@@ -15466,6 +15582,16 @@
+         }
+         int folderId = dialog.folder_id;
+         ArrayList<TLRPC.Dialog> dialogs = getDialogs(folderId);
++        if (PorGramConfig.unlimitedPins()) {
++            // VeoraGram: no limit for pinned chats; chats over the server limit are pinned only locally
++            if (!pin && PorGramLocalPins.contains(currentAccount, dialogId)) {
++                PorGramLocalPins.remove(currentAccount, dialogId);
++                taskId = -1;
++            } else if (pin && !DialogObject.isEncryptedDialog(dialogId) && PorGramLocalPins.serverIsFull(this, dialogs, folderId)) {
++                PorGramLocalPins.add(currentAccount, dialogId);
++                taskId = -1;
++            }
++        }
+         dialog.pinned = pin;
+         if (pin) {
+             int maxPinnedNum = 0;
+@@ -17718,6 +17844,9 @@
+                 }
+ 
+                 ImageLoader.saveMessageThumbs(message);
++                if (PorGramConfig.saveEdits()) {
++                    porgramSaveEditHistory(message);
++                }
+                 AndroidUtilities.runOnUIThread(() -> {
+                     getSendMessagesHelper().onMessageEdited(message);
+                     if (!message.out && message.dialog_id == 777000
+@@ -19294,6 +19423,9 @@
+         LongSparseIntArray markAsReadMessagesOutboxFinal = markAsReadMessagesOutbox;
+         LongSparseArray<ArrayList<Integer>> markContentAsReadMessagesFinal = markContentAsReadMessages;
+         SparseIntArray markAsReadEncryptedFinal = markAsReadEncrypted;
++        if (deletedMessages != null && PorGramConfig.saveDeleted()) {
++            deletedMessages = porgramKeepDeleted(deletedMessages);
++        }
+         LongSparseArray<ArrayList<Integer>> deletedMessagesFinal = deletedMessages;
+         LongSparseArray<ArrayList<Integer>> deletedQuickRepliesMessagesFinal = deletedQuickReplyMessages;
+         LongSparseArray<ArrayList<Integer>> scheduledDeletedMessagesFinal = scheduledDeletedMessages;
+@@ -20632,6 +20764,7 @@
+         if (chatsDict == null && ApplicationLoader.mainInterfacePaused) {
+             return;
+         }
++        PorGramLocalPins.apply(currentAccount, dialogs_dict);
+         dialogsServerOnly.clear();
+         dialogsCanAddUsers.clear();
+         dialogsMyGroups.clear();
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/NotificationCenter.java b/TMessagesProj/src/main/java/org/telegram/messenger/NotificationCenter.java
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/NotificationCenter.java	2026-12-08 06:00:12.000000000 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/NotificationCenter.java	2026-12-11 09:42:29.840321290 +0000
+@@ -393,6 +393,7 @@
+     public static final int communityPendingRequestsUpdate = totalEvents++;
+     public static final int communitySwitchedCollapsed = totalEvents++;
+     public static final int aiChatStyleUpdated = totalEvents++; // [AI-ALWAYS] args: dialogId
++    public static final int porgramMessagesChanged = totalEvents++;
+ 
+     public static boolean alreadyLogged;
+ 
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/NotificationsController.java b/TMessagesProj/src/main/java/org/telegram/messenger/NotificationsController.java
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/NotificationsController.java	2026-12-08 06:00:12.000000000 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/NotificationsController.java	2026-12-12 19:27:02.097214394 +0000
+@@ -1088,6 +1088,11 @@
+     }
+ 
+     public void processNewMessages(ArrayList<MessageObject> messageObjects, boolean isLast, boolean isFcm, CountDownLatch countDownLatch) {
++        try {
++            PorGramAutoReply.onNewMessages(currentAccount, messageObjects);
++        } catch (Throwable e) {
++            FileLog.e(e);
++        }
+         if (BuildVars.LOGS_ENABLED) {
+             FileLog.d("NotificationsController: processNewMessages msgs.size()=" + (messageObjects == null ? "null" : messageObjects.size()) + " isLast=" + isLast + " isFcm=" + isFcm + ")");
+         }
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/PorGramAudioEncoder.java b/TMessagesProj/src/main/java/org/telegram/messenger/PorGramAudioEncoder.java
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/PorGramAudioEncoder.java	1970-01-01 00:00:00.000000000 +0000

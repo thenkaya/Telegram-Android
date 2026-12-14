@@ -92,7 +92,7 @@ public class PorGramConfig {
             secretScreenshotsCache = v;
         }
         return v == 1;
-    }+
+    }
     /** Ignore "restrict saving content" (forwarding, copying, saving, screenshots) in chats. */
     public static boolean bypassNoForwards() {
         int v = bypassNoForwardsCache;

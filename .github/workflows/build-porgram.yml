@@ -82,4 +82,4 @@ jobs:
           path: TMessagesProj_AppStandalone/build/outputs/apk/**/*.apk
           if-no-files-found: error
           retention-days: 14
-          
+# Rebuild after restoring all PorGram source files.

@@ -26,6 +26,9 @@ jobs:
           distribution: temurin
           java-version: 17
 
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
       - name: Install Android SDK/NDK
         run: |
           yes | sdkmanager --licenses > /dev/null || true
@@ -63,4 +66,4 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-# Trigger the patch 7 build
+# Android SDK setup added to ensure sdkmanager is on PATH.

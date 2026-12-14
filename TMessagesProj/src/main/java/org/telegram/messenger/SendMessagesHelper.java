@@ -2270,8 +2270,18 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                 currentPayStars = DialogObject.getMessagesStarsPrice(getMessagesController().isUserContactBlocked(peer));
             }
             if (currentPayStars != payStars) {
-                AlertsCreator.ensurePaidMessageConfirmation(currentAccount, peer, Math.max(1, messages.size()), newPayStars -> {
-                    sendMessage(messages, peer, forwardFromMyName, hideCaption, notify, scheduleDate, scheduleRepeatPeriod, replyToTopMsg, video_timestamp, newPayStars, monoForumPeerId, suggestionParams);
+                final ArrayList<MessageObject> confirmationMessages = messages;
+                final boolean confirmationForwardFromMyName = forwardFromMyName;
+                final boolean confirmationHideCaption = hideCaption;
+                final boolean confirmationNotify = notify;
+                final int confirmationScheduleDate = scheduleDate;
+                final int confirmationScheduleRepeatPeriod = scheduleRepeatPeriod;
+                final MessageObject confirmationReplyToTopMsg = replyToTopMsg;
+                final int confirmationVideoTimestamp = video_timestamp;
+                final long confirmationMonoForumPeerId = monoForumPeerId;
+                final MessageSuggestionParams confirmationSuggestionParams = suggestionParams;
+                AlertsCreator.ensurePaidMessageConfirmation(currentAccount, peer, Math.max(1, confirmationMessages.size()), newPayStars -> {
+                    sendMessage(confirmationMessages, peer, confirmationForwardFromMyName, confirmationHideCaption, confirmationNotify, confirmationScheduleDate, confirmationScheduleRepeatPeriod, confirmationReplyToTopMsg, confirmationVideoTimestamp, newPayStars, confirmationMonoForumPeerId, confirmationSuggestionParams);
                 });
                 return 0;
             }

@@ -599,7 +599,8 @@ diff -ruN a/TMessagesProj_Modules/webrtc/src/main/java/org/webrtc/audio/WebRtcAu
 @@ -178,7 +191,14 @@
    }
  
- +  static volatile JavaAudioDeviceModule.PorGramPlaybackListener porgramListener;
+ -  @CalledByNative
++  static volatile JavaAudioDeviceModule.PorGramPlaybackListener porgramListener;
 +  private int porgramSampleRate;
 +  private int porgramChannels;
 +  private byte[] porgramScratch;

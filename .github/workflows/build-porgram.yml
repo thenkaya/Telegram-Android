@@ -38,10 +38,22 @@ jobs:
           yes | sdkmanager --licenses > /dev/null || true
           sdkmanager "build-tools;36.0.0" "platforms;android-36" "platform-tools" "ndk;27.2.12479018" "cmake;3.22.1"
 
-      - name: Apply PorGram patch
+      - name: Apply PorGram patch parts
+        shell: bash
         run: |
-          git apply --check --recount --verbose porgram.patch
-          git apply --recount --verbose porgram.patch
+          set -euo pipefail
+          shopt -s nullglob
+          parts=(porgram-parts/porgram-part-*.patch)
+          if [ "${#parts[@]}" -ne 5 ]; then
+            echo "Expected exactly 5 PorGram patch parts, found ${#parts[@]}"
+            exit 1
+          fi
+          for patch in "${parts[@]}"; do
+            echo "Checking $patch"
+            git apply --check --recount --verbose "$patch"
+            echo "Applying $patch"
+            git apply --recount --verbose "$patch"
+          done
 
       - name: Set own api_id / api_hash
         env:
@@ -69,3 +81,4 @@ jobs:
           path: TMessagesProj_AppStandalone/build/outputs/apk/**/*.apk
           if-no-files-found: error
           retention-days: 14
+          

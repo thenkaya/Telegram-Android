@@ -28,6 +28,8 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
 
       - name: Install Android SDK/NDK
         run: |
@@ -67,5 +69,3 @@ jobs:
           path: TMessagesProj_AppStandalone/build/outputs/apk/**/*.apk
           if-no-files-found: error
           retention-days: 14
-
-# Resolve sdkmanager from the Android setup action PATH, not a hardcoded version directory.

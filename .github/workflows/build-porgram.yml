@@ -47,7 +47,7 @@ jobs:
           F=TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java
           sed -i "s/public static int APP_ID = .*;/public static int APP_ID = $TG_API_ID;/" $F
           sed -i "s/public static String APP_HASH = .*;/public static String APP_HASH = \"$TG_API_HASH\";/" $F
-          grep -n "APP_ID =\|APP_HASH =" $F | sed 's/"[0-9a-f]\{32\}"/"***"/'
+          grep -n "APP_ID =\\|APP_HASH =" $F | sed 's/"[0-9a-f]\\{32\\}"/"***"/'
 
       - uses: gradle/actions/setup-gradle@v4
 
@@ -62,3 +62,5 @@ jobs:
           path: TMessagesProj_AppStandalone/build/outputs/apk/**/*.apk
           if-no-files-found: error
           retention-days: 14
+
+# Trigger the patch 7 build

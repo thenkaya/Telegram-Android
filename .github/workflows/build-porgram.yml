@@ -1,5 +1,5 @@
 name: Build PorGram APK
-# Re-run after correcting the PorGram WebRTC unified diff
+# Re-run after adding the missing PorGramConfig class
 
 on:
   workflow_dispatch:

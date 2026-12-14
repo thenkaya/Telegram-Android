@@ -26,17 +26,15 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Configure Android SDK
-        run: |
-          echo "ANDROID_HOME=/usr/local/lib/android/sdk" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=/usr/local/lib/android/sdk" >> "$GITHUB_ENV"
-          echo "/usr/local/lib/android/sdk/cmdline-tools/20.0/bin" >> "$GITHUB_PATH"
-          echo "/usr/local/lib/android/sdk/platform-tools" >> "$GITHUB_PATH"
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
 
       - name: Install Android SDK/NDK
         run: |
-          yes | /usr/local/lib/android/sdk/cmdline-tools/20.0/bin/sdkmanager --licenses > /dev/null || true
-          /usr/local/lib/android/sdk/cmdline-tools/20.0/bin/sdkmanager "build-tools;36.0.0" "platforms;android-36" "platform-tools" "ndk;27.2.12479018" "cmake;3.22.1"
+          echo "sdkmanager location: $(command -v sdkmanager)"
+          sdkmanager --version
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "build-tools;36.0.0" "platforms;android-36" "platform-tools" "ndk;27.2.12479018" "cmake;3.22.1"
 
       - name: Apply PorGram patch
         run: |
@@ -70,4 +68,4 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-# Use runner-provided command-line tools directly; avoid obsolete sdkmanager tools package.
+# Resolve sdkmanager from the Android setup action PATH, not a hardcoded version directory.

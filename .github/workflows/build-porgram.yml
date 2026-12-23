@@ -44,7 +44,7 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          parts=(porgram-parts/porgram-part-*.patch)
+          parts=(porgram-parts/porgram_part_*_of_5.patch)
           if [ "${#parts[@]}" -ne 5 ]; then
             echo "Expected exactly 5 PorGram patch parts, found ${#parts[@]}"
             exit 1

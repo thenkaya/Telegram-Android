@@ -45,6 +45,11 @@ jobs:
           set -euo pipefail
           shopt -s nullglob
           parts=(porgram-parts/porgram_part_*_of_5.patch)
+          # These files are already present from earlier recovery commits; remove working-tree copies so the patch can install its exact versions.
+          rm -f TMessagesProj/src/main/java/org/telegram/messenger/PorGramAudioEncoder.java
+          rm -f TMessagesProj/src/main/java/org/telegram/messenger/PorGramAutoReply.java
+          rm -f TMessagesProj/src/main/java/org/telegram/messenger/PorGramCallRecorder.java
+          rm -f TMessagesProj/src/main/java/org/telegram/messenger/PorGramConfig.java
           if [ "${#parts[@]}" -ne 5 ]; then
             echo "Expected exactly 5 PorGram patch parts, found ${#parts[@]}"
             exit 1

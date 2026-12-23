@@ -1,0 +1,1737 @@
++                    int vb = t * kvDim + kvh * d;
++                    for (int i = 0; i < d; i++) {
++                        att[qb + i] += p * vc[vb + i];
++                    }
++                }
++            }
++            Kernels.matvec(L.wo, att, o);
++            for (int i = 0; i < hid; i++) {
++                x[i] += o[i];
++            }
++            rms(x, L.postNorm, xn, hid, 0);
++            Kernels.matvec(L.gate, xn, g);
++            Kernels.matvec(L.up, xn, u);
++            for (int i = 0; i < cfg.inter; i++) {
++                float gv = g[i];
++                h[i] = (gv / (1f + (float) Math.exp(-gv))) * u[i];
++            }
++            Kernels.matvec(L.down, h, o);
++            for (int i = 0; i < hid; i++) {
++                x[i] += o[i];
++            }
++        }
++        pos++;
++        if (!wantLogits) {
++            return null;
++        }
++        rms(x, finalNorm, xn, hid, 0);
++        Kernels.matvec(lmHead, xn, logits);
++        return logits;
++    }
++
++    /** Feeds tokens at the current position. Returns the logits after the last one. */
++    public float[] feed(int[] tokens) {
++        float[] r = null;
++        for (int i = 0; i < tokens.length; i++) {
++            r = step(tokens[i], i == tokens.length - 1);
++        }
++        return r;
++    }
++
++    public float[] feedOne(int token) {
++        return step(token, true);
++    }
++
++    public int sample(float[] lg, Random rnd, float temperature, int topK, float topP, int[] recent, float repetition) {
++        final int n = lg.length;
++        float[] a = lg.clone();
++        if (repetition != 1.0f && recent != null) {
++            for (int t : recent) {
++                if (t >= 0 && t < n) {
++                    a[t] = a[t] > 0 ? a[t] / repetition : a[t] * repetition;
++                }
++            }
++        }
++        if (temperature <= 0.01f) {
++            int best = 0;
++            for (int i = 1; i < n; i++) {
++                if (a[i] > a[best]) {
++                    best = i;
++                }
++            }
++            return best;
++        }
++        int kk = topK > 0 ? Math.min(topK, n) : Math.min(100, n);
++        int[] idx = new int[kk];
++        float[] val = new float[kk];
++        java.util.Arrays.fill(val, -Float.MAX_VALUE);
++        for (int i = 0; i < n; i++) {
++            float vv = a[i];
++            if (vv > val[kk - 1]) {
++                int j = kk - 1;
++                while (j > 0 && val[j - 1] < vv) {
++                    val[j] = val[j - 1];
++                    idx[j] = idx[j - 1];
++                    j--;
++                }
++                val[j] = vv;
++                idx[j] = i;
++            }
++        }
++        float max = val[0];
++        double sum = 0;
++        double[] p = new double[kk];
++        for (int i = 0; i < kk; i++) {
++            p[i] = Math.exp((val[i] - max) / temperature);
++            sum += p[i];
++        }
++        double cum = 0;
++        int cut = kk;
++        for (int i = 0; i < kk; i++) {
++            p[i] /= sum;
++            cum += p[i];
++            if (cum >= topP) {
++                cut = i + 1;
++                break;
++            }
++        }
++        double tot = 0;
++        for (int i = 0; i < cut; i++) {
++            tot += p[i];
++        }
++        double r = rnd.nextDouble() * tot;
++        for (int i = 0; i < cut; i++) {
++            r -= p[i];
++            if (r <= 0) {
++                return idx[i];
++            }
++        }
++        return idx[0];
++    }
++
++    public void close() {
++        src.close();
++    }
++}
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/ai/LlmRuntime.java b/TMessagesProj/src/main/java/org/telegram/messenger/ai/LlmRuntime.java
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/ai/LlmRuntime.java	1970-01-01 00:00:00.000000000 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/ai/LlmRuntime.java	2026-12-20 20:16:42.356446197 +0000
+@@ -0,0 +1,221 @@
++package org.telegram.messenger.ai;
++
++import java.io.File;
++import java.io.IOException;
++import java.util.ArrayList;
++import java.util.HashMap;
++import java.util.List;
++import java.util.Map;
++import java.util.Random;
++
++/** The model, the tokenizer and the roles (worker, supervisor, director) that share them. */
++public final class LlmRuntime implements Assistant.Worker, Guard.Judge {
++
++    public final LlmEngine engine;
++    public final Tokenizer tok;
++    private final Map<String, LlmEngine.Snapshot> prefixes = new HashMap<>();
++    private final Random rnd = new Random(1);
++    private final int[] stops;
++    private volatile boolean cancelled;
++    public int maxNewTokens = 160;
++
++    public LlmRuntime(File dir, int context) throws IOException {
++        engine = new LlmEngine(dir, context);
++        tok = new Tokenizer(new File(dir, "tokenizer.json"));
++        List<Integer> s = new ArrayList<>();
++        for (int e : engine.cfg.eos) {
++            s.add(e);
++        }
++        for (String t : new String[]{"<|im_end|>", "<|eot_id|>", "<|endoftext|>"}) {
++            int id = tok.tokenId(t);
++            if (id >= 0) {
++                s.add(id);
++            }
++        }
++        stops = new int[s.size()];
++        for (int i = 0; i < stops.length; i++) {
++            stops[i] = s.get(i);
++        }
++    }
++
++    public void cancel() {
++        cancelled = true;
++    }
++
++    // ----- chat format -----
++    private String system(String s) {
++        switch (engine.cfg.format) {
++            case "llama3":
++                return "<|begin_of_text|><|start_header_id|>system<|end_header_id|>\n\n" + s + "<|eot_id|>";
++            case "plain":
++                return "### System:\n" + s + "\n";
++            default:
++                return "<|im_start|>system\n" + s + "<|im_end|>\n";
++        }
++    }
++
++    private String turn(String role, String text) {
++        switch (engine.cfg.format) {
++            case "llama3":
++                return "<|start_header_id|>" + role + "<|end_header_id|>\n\n" + text + "<|eot_id|>";
++            case "plain":
++                return "### " + (role.equals("user") ? "User" : "Assistant") + ":\n" + text + "\n";
++            default:
++                return "<|im_start|>" + role + "\n" + text + "<|im_end|>\n";
++        }
++    }
++
++    private String assistantStart() {
++        switch (engine.cfg.format) {
++            case "llama3":
++                return "<|start_header_id|>assistant<|end_header_id|>\n\n";
++            case "plain":
++                return "### Assistant:\n";
++            default:
++                return "<|im_start|>assistant\n";
++        }
++    }
++
++    private void usePrefix(String role, String systemText) {
++        LlmEngine.Snapshot p = prefixes.get(role);
++        if (p == null) {
++            engine.reset();
++            engine.feed(tok.encode(system(systemText)));
++            p = engine.snapshot();
++            prefixes.put(role, p);
++        }
++        engine.reset();
++        engine.restore(p);
++    }
++
++    private boolean isStop(int id) {
++        for (int s : stops) {
++            if (s == id) {
++                return true;
++            }
++        }
++        return false;
++    }
++
++    // ----- worker -----
++    @Override
++    public String next(List<String[]> turns) {
++        cancelled = false;
++        usePrefix("worker", Tgl.SPEC);
++        int room = engine.capacity() - engine.position() - maxNewTokens - 8;
++        List<int[]> enc = new ArrayList<>();
++        int total = 0;
++        for (String[] t : turns) {
++            int[] ids = tok.encode(turn(t[0], t[1]));
++            enc.add(ids);
++            total += ids.length;
++        }
++        int from = 0;
++        while (total > room && from < enc.size() - 1) {
++            total -= enc.get(from).length;
++            from++;
++        }
++        float[] lg = null;
++        for (int i = from; i < enc.size(); i++) {
++            lg = engine.feed(enc.get(i));
++        }
++        lg = engine.feed(tok.encode(assistantStart()));
++        List<Integer> out = new ArrayList<>();
++        float temp = Math.min(engine.cfg.temperature, 0.4f);
++        for (int n = 0; n < maxNewTokens && !cancelled; n++) {
++            int[] recent = new int[Math.min(out.size(), 64)];
++            for (int i = 0; i < recent.length; i++) {
++                recent[i] = out.get(out.size() - recent.length + i);
++            }
++            int id = engine.sample(lg, rnd, temp, engine.cfg.topK, engine.cfg.topP, recent, Math.max(1.0f, engine.cfg.repetition));
++            if (isStop(id)) {
++                break;
++            }
++            out.add(id);
++            if (engine.position() >= engine.capacity() - 1) {
++                break;
++            }
++            lg = engine.feedOne(id);
++        }
++        int[] ids = new int[out.size()];
++        for (int i = 0; i < ids.length; i++) {
++            ids[i] = out.get(i);
++        }
++        return tok.decode(ids, 0, ids.length).trim();
++    }
++
++    // ----- supervisor and director: they pick one option, they do not write text -----
++    @Override
++    public String pick(String role, String prompt, String[] options) {
++        try {
++            String sys;
++            if (role.equals("supervisor")) {
++                sys = Guard.SUPERVISOR_SYSTEM;
++            } else if (role.equals("supervisor-reason")) {
++                sys = Guard.REASON_SYSTEM;
++            } else if (role.equals("director")) {
++                sys = Guard.DIRECTOR_SYSTEM;
++            } else {
++                return null;
++            }
++            usePrefix(role, sys);
++            engine.feed(tok.encode(turn("user", prompt + "\nAnswer with one word: " + join(options) + "."))); // fixed question
++            float[] lg = engine.feed(tok.encode(assistantStart()));
++            LlmEngine.Snapshot base = engine.snapshot();
++            String best = null;
++            double bestScore = -1e30;
++            for (String o : options) {
++                engine.reset();
++                engine.restore(base);
++                int[] ids = tok.encode(o);
++                if (ids.length == 0) {
++                    continue;
++                }
++                double score = 0;
++                float[] cur = lg;
++                for (int i = 0; i < ids.length; i++) {
++                    score += logProb(cur, ids[i]);
++                    if (i + 1 < ids.length) {
++                        cur = engine.feedOne(ids[i]);
++                    }
++                }
++                if (score > bestScore) {
++                    bestScore = score;
++                    best = o;
++                }
++            }
++            return best;
++        } catch (Throwable e) {
++            return null;
++        }
++    }
++
++    private static String join(String[] a) {
++        StringBuilder sb = new StringBuilder();
++        for (int i = 0; i < a.length; i++) {
++            if (i > 0) {
++                sb.append(i == a.length - 1 ? " or " : ", ");
++            }
++            sb.append(a[i]);
++        }
++        return sb.toString();
++    }
++
++    private static double logProb(float[] lg, int id) {
++        float max = -Float.MAX_VALUE;
++        for (float v : lg) {
++            if (v > max) {
++                max = v;
++            }
++        }
++        double sum = 0;
++        for (float v : lg) {
++            sum += Math.exp(v - max);
++        }
++        return lg[id] - max - Math.log(sum);
++    }
++
++    public void close() {
++        engine.close();
++    }
++}
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/ai/MiniJson.java b/TMessagesProj/src/main/java/org/telegram/messenger/ai/MiniJson.java
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/ai/MiniJson.java	1970-01-01 00:00:00.000000000 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/ai/MiniJson.java	2026-12-20 20:16:42.356491142 +0000
+@@ -0,0 +1,202 @@
++package org.telegram.messenger.ai;
++
++import java.util.ArrayList;
++import java.util.LinkedHashMap;
++import java.util.List;
++import java.util.Map;
++
++/** A small JSON reader: objects are LinkedHashMap, arrays ArrayList, numbers Long or Double. */
++public final class MiniJson {
++
++    private final String s;
++    private int p;
++
++    private MiniJson(String s) {
++        this.s = s;
++    }
++
++    public static Object parse(String text) {
++        MiniJson j = new MiniJson(text);
++        j.skip();
++        Object v = j.value();
++        j.skip();
++        return v;
++    }
++
++    @SuppressWarnings("unchecked")
++    public static Map<String, Object> object(Object o) {
++        return o instanceof Map ? (Map<String, Object>) o : null;
++    }
++
++    @SuppressWarnings("unchecked")
++    public static List<Object> array(Object o) {
++        return o instanceof List ? (List<Object>) o : null;
++    }
++
++    public static String str(Map<String, Object> m, String key, String def) {
++        Object v = m == null ? null : m.get(key);
++        return v instanceof String ? (String) v : def;
++    }
++
++    public static long num(Map<String, Object> m, String key, long def) {
++        Object v = m == null ? null : m.get(key);
++        if (v instanceof Long) {
++            return (Long) v;
++        }
++        if (v instanceof Double) {
++            return (long) (double) (Double) v;
++        }
++        return def;
++    }
++
++    public static double dbl(Map<String, Object> m, String key, double def) {
++        Object v = m == null ? null : m.get(key);
++        if (v instanceof Long) {
++            return (Long) v;
++        }
++        if (v instanceof Double) {
++            return (Double) v;
++        }
++        return def;
++    }
++
++    public static boolean bool(Map<String, Object> m, String key, boolean def) {
++        Object v = m == null ? null : m.get(key);
++        return v instanceof Boolean ? (Boolean) v : def;
++    }
++
++    private void skip() {
++        while (p < s.length()) {
++            char c = s.charAt(p);
++            if (c == ' ' || c == '\n' || c == '\r' || c == '\t') {
++                p++;
++            } else {
++                break;
++            }
++        }
++    }
++
++    private Object value() {
++        skip();
++        char c = s.charAt(p);
++        if (c == '{') {
++            return obj();
++        }
++        if (c == '[') {
++            return arr();
++        }
++        if (c == '"') {
++            return string();
++        }
++        if (s.startsWith("true", p)) {
++            p += 4;
++            return Boolean.TRUE;
++        }
++        if (s.startsWith("false", p)) {
++            p += 5;
++            return Boolean.FALSE;
++        }
++        if (s.startsWith("null", p)) {
++            p += 4;
++            return null;
++        }
++        return number();
++    }
++
++    private Map<String, Object> obj() {
++        Map<String, Object> m = new LinkedHashMap<>();
++        p++;
++        skip();
++        if (s.charAt(p) == '}') {
++            p++;
++            return m;
++        }
++        while (true) {
++            skip();
++            String k = string();
++            skip();
++            p++; // ':'
++            Object v = value();
++            m.put(k, v);
++            skip();
++            char c = s.charAt(p++);
++            if (c == '}') {
++                return m;
++            }
++        }
++    }
++
++    private List<Object> arr() {
++        List<Object> l = new ArrayList<>();
++        p++;
++        skip();
++        if (s.charAt(p) == ']') {
++            p++;
++            return l;
++        }
++        while (true) {
++            l.add(value());
++            skip();
++            char c = s.charAt(p++);
++            if (c == ']') {
++                return l;
++            }
++        }
++    }
++
++    private String string() {
++        p++; // opening quote
++        StringBuilder sb = null;
++        int start = p;
++        while (true) {
++            char c = s.charAt(p);
++            if (c == '"') {
++                String r = sb == null ? s.substring(start, p) : sb.append(s, start, p).toString();
++                p++;
++                return r;
++            }
++            if (c == '\\') {
++                if (sb == null) {
++                    sb = new StringBuilder();
++                }
++                sb.append(s, start, p);
++                p++;
++                char e = s.charAt(p++);
++                switch (e) {
++                    case 'n': sb.append('\n'); break;
++                    case 't': sb.append('\t'); break;
++                    case 'r': sb.append('\r'); break;
++                    case 'b': sb.append('\b'); break;
++                    case 'f': sb.append('\f'); break;
++                    case 'u':
++                        sb.append((char) Integer.parseInt(s.substring(p, p + 4), 16));
++                        p += 4;
++                        break;
++                    default: sb.append(e);
++                }
++                start = p;
++            } else {
++                p++;
++            }
++        }
++    }
++
++    private Object number() {
++        int st = p;
++        boolean frac = false;
++        while (p < s.length()) {
++            char c = s.charAt(p);
++            if (c == '.' || c == 'e' || c == 'E') {
++                frac = true;
++            } else if (!(c == '-' || c == '+' || (c >= '0' && c <= '9'))) {
++                break;
++            }
++            p++;
++        }
++        String t = s.substring(st, p);
++        if (frac) {
++            return Double.parseDouble(t);
++        }
++        return Long.parseLong(t);
++    }
++}
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/ai/ModelImporter.java b/TMessagesProj/src/main/java/org/telegram/messenger/ai/ModelImporter.java
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/ai/ModelImporter.java	1970-01-01 00:00:00.000000000 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/ai/ModelImporter.java	2026-12-20 20:16:42.356537744 +0000
+@@ -0,0 +1,114 @@
++package org.telegram.messenger.ai;
++
++import java.io.File;
++import java.io.FileOutputStream;
++import java.io.IOException;
++import java.io.InputStream;
++import java.io.OutputStream;
++import java.util.zip.ZipEntry;
++import java.util.zip.ZipInputStream;
++
++/** Unpacks a model archive (zip) into the private folder of the app and checks it. Nothing else is written. */
++public final class ModelImporter {
++
++    private static boolean allowed(String name) {
++        return name.equals("config.json") || name.equals("generation_config.json") || name.equals("tokenizer.json")
++            || name.equals("tokenizer_config.json") || name.equals("model.safetensors.index.json") || name.endsWith(".safetensors");
++    }
++
++    /** Returns null when the model is imported, otherwise the text of the problem. */
++    public static String importZip(InputStream in, File target) {
++        File tmp = new File(target.getParentFile(), target.getName() + ".tmp");
++        deleteAll(tmp);
++        if (!tmp.mkdirs()) {
++            return "Не удалось создать папку для модели.";
++        }
++        try {
++            ZipInputStream zip = new ZipInputStream(in);
++            ZipEntry e;
++            byte[] buf = new byte[1 << 16];
++            while ((e = zip.getNextEntry()) != null) {
++                if (e.isDirectory()) {
++                    continue;
++                }
++                String name = e.getName().replace('\\', '/');
++                name = name.substring(name.lastIndexOf('/') + 1); // only the file name: no paths, no "../"
++                if (!allowed(name)) {
++                    continue;
++                }
++                OutputStream out = new FileOutputStream(new File(tmp, name));
++                try {
++                    int n;
++                    while ((n = zip.read(buf)) > 0) {
++                        out.write(buf, 0, n);
++                    }
++                } finally {
++                    out.close();
++                }
++            }
++            String problem = validate(tmp);
++            if (problem != null) {
++                deleteAll(tmp);
++                return problem;
++            }
++            deleteAll(target);
++            if (!tmp.renameTo(target)) {
++                deleteAll(tmp);
++                return "Не удалось сохранить модель.";
++            }
++            return null;
++        } catch (Throwable t) {
++            deleteAll(tmp);
++            return "Не удалось прочитать архив: " + t.getMessage();
++        }
++    }
++
++    public static String validate(File dir) {
++        if (!new File(dir, "config.json").exists()) {
++            return "В архиве нет config.json.";
++        }
++        if (!new File(dir, "tokenizer.json").exists()) {
++            return "В архиве нет tokenizer.json.";
++        }
++        File[] files = dir.listFiles();
++        boolean weights = false;
++        if (files != null) {
++            for (File f : files) {
++                weights |= f.getName().endsWith(".safetensors");
++            }
++        }
++        if (!weights) {
++            return "В архиве нет файла model.safetensors.";
++        }
++        try {
++            LlmConfig cfg = LlmConfig.load(dir);
++            SafeTensors st = new SafeTensors();
++            for (File f : files) {
++                if (f.getName().endsWith(".safetensors")) {
++                    st.add(f);
++                }
++            }
++            boolean ok = st.tensors.containsKey("model.embed_tokens.weight") && st.tensors.containsKey("model.layers." + (cfg.layers - 1) + ".mlp.down_proj.weight");
++            st.close();
++            if (!ok) {
++                return "Эта модель не поддерживается: нужна архитектура Llama, Qwen или похожая.";
++            }
++        } catch (IOException | RuntimeException e) {
++            return "Модель не подходит: " + e.getMessage();
++        }
++        return null;
++    }
++
++    public static void deleteAll(File f) {
++        if (f == null || !f.exists()) {
++            return;
++        }
++        File[] c = f.listFiles();
++        if (c != null) {
++            for (File x : c) {
++                deleteAll(x);
++            }
++        }
++        f.delete();
++    }
++}
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/ai/Q8Source.java b/TMessagesProj/src/main/java/org/telegram/messenger/ai/Q8Source.java
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/ai/Q8Source.java	1970-01-01 00:00:00.000000000 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/ai/Q8Source.java	2026-12-20 20:16:42.356582661 +0000
+@@ -0,0 +1,108 @@
++package org.telegram.messenger.ai;
++
++import java.io.File;
++import java.io.IOException;
++import java.io.RandomAccessFile;
++import java.nio.ByteBuffer;
++import java.nio.ByteOrder;
++import java.nio.channels.FileChannel;
++import java.util.Map;
++
++/**
++ * model.q8: "VQ8\0", version, header length, a JSON header, then the data from the fixed offset DATA_START.
++ * Header: {"block":32, "src":"...", "q8":{name:{rows,cols,data,scales}}, "f32":{name:{shape:[..],off}}}.
++ */
++public final class Q8Source implements WeightSource {
++    public static final String FILE = "model.q8";
++    public static final long DATA_START = 1L << 20;
++    public static final int VERSION = 1;
++
++    private final RandomAccessFile raf;
++    private final FileChannel ch;
++    private final Map<String, Object> q8;
++    private final Map<String, Object> f32;
++    public final String source;
++
++    public Q8Source(File file) throws IOException {
++        raf = new RandomAccessFile(file, "r");
++        ch = raf.getChannel();
++        ByteBuffer head = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN);
++        ch.read(head, 0);
++        head.flip();
++        if (head.getInt() != 0x00385156 || head.getInt() != VERSION) { // "VQ8\0"
++            raf.close();
++            throw new IOException("Not a model.q8 of this version");
++        }
++        int len = head.getInt();
++        if (len <= 0 || len > DATA_START - 12) {
++            raf.close();
++            throw new IOException("Bad model.q8 header");
++        }
++        ByteBuffer hb = ByteBuffer.allocate(len);
++        ch.read(hb, 12);
++        Map<String, Object> h = MiniJson.object(MiniJson.parse(new String(hb.array(), "UTF-8")));
++        if (MiniJson.num(h, "block", 0) != Tensor.BLOCK || MiniJson.num(h, "complete", 0) != 1) {
++            raf.close();
++            throw new IOException("model.q8 is not complete");
++        }
++        source = MiniJson.str(h, "src", "");
++        q8 = MiniJson.object(h.get("q8"));
++        f32 = MiniJson.object(h.get("f32"));
++    }
++
++    private ByteBuffer map(long off, long len) throws IOException {
++        ByteBuffer b = ch.map(FileChannel.MapMode.READ_ONLY, off, len);
++        b.order(ByteOrder.LITTLE_ENDIAN);
++        return b;
++    }
++
++    @Override
++    public boolean has(String name) {
++        return q8.containsKey(name) || f32.containsKey(name);
++    }
++
++    @Override
++    public Tensor matrix(String name, int rows, int cols) throws IOException {
++        Map<String, Object> m = MiniJson.object(q8.get(name));
++        if (m != null) {
++            if (MiniJson.num(m, "rows", -1) != rows || MiniJson.num(m, "cols", -1) != cols) {
++                throw new IOException("Wrong size of " + name);
++            }
++            long data = MiniJson.num(m, "data", 0);
++            long scales = MiniJson.num(m, "scales", 0);
++            return new Tensor(Tensor.Q8, map(data, (long) rows * cols), map(scales, (long) rows * (cols / Tensor.BLOCK) * 4), rows, cols);
++        }
++        Map<String, Object> f = MiniJson.object(f32.get(name));
++        if (f == null) {
++            throw new IOException("Missing tensor " + name);
++        }
++        return new Tensor(SafeTensors.F32, map(MiniJson.num(f, "off", 0), (long) rows * cols * 4), rows, cols);
++    }
++
++    @Override
++    public float[] vector(String name) throws IOException {
++        Map<String, Object> f = MiniJson.object(f32.get(name));
++        if (f == null) {
++            return null;
++        }
++        java.util.List<Object> shape = MiniJson.array(f.get("shape"));
++        long n = 1;
++        for (Object o : shape) {
++            n *= (Long) o;
++        }
++        ByteBuffer b = map(MiniJson.num(f, "off", 0), n * 4);
++        float[] r = new float[(int) n];
++        for (int i = 0; i < r.length; i++) {
++            r[i] = b.getFloat(i * 4);
++        }
++        return r;
++    }
++
++    @Override
++    public void close() {
++        try {
++            raf.close();
++        } catch (IOException ignore) {
++        }
++    }
++}
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/ai/Quantizer.java b/TMessagesProj/src/main/java/org/telegram/messenger/ai/Quantizer.java
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/ai/Quantizer.java	1970-01-01 00:00:00.000000000 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/ai/Quantizer.java	2026-12-20 20:16:42.356635128 +0000
+@@ -0,0 +1,259 @@
++package org.telegram.messenger.ai;
++
++import java.io.File;
++import java.io.IOException;
++import java.io.RandomAccessFile;
++import java.nio.ByteBuffer;
++import java.nio.ByteOrder;
++import java.util.LinkedHashMap;
++import java.util.Map;
++
++/**
++ * Compresses the weights to 8 bits: every block of 32 values of a row gets one scale (max / 127) and int8 values.
++ * The error of one value is at most 0.4 percent of the biggest value of its block, so the model stays smart.
++ * Only matrices are compressed; norms and biases stay in float. The result is written to a temporary file,
++ * checked against the original model, and only then renamed to model.q8.
++ */
++public final class Quantizer {
++
++    public interface Progress {
++        void update(int percent, String text);
++    }
++
++    public static final class Report {
++        public boolean ok;
++        public double cosine;
++        public int top5Overlap;
++        public String message = "";
++        public long originalBytes;
++        public long q8Bytes;
++    }
++
++    public static Report run(File dir, Progress progress) {
++        Report rep = new Report();
++        File tmp = new File(dir, Q8Source.FILE + ".tmp");
++        File out = new File(dir, Q8Source.FILE);
++        SafeTensors st = new SafeTensors();
++        try {
++            File[] files = dir.listFiles();
++            java.util.Arrays.sort(files);
++            for (File f : files) {
++                if (f.getName().endsWith(".safetensors")) {
++                    st.add(f);
++                    rep.originalBytes += f.length();
++                }
++            }
++            write(st, tmp, progress);
++            st.close();
++            st = null;
++            if (progress != null) {
++                progress.update(92, "Проверка качества");
++            }
++            check(dir, tmp, rep);
++            if (!rep.ok) {
++                tmp.delete();
++                return rep;
++            }
++            out.delete();
++            if (!tmp.renameTo(out)) {
++                rep.ok = false;
++                rep.message = "Не удалось сохранить сжатую модель.";
++                tmp.delete();
++                return rep;
++            }
++            rep.q8Bytes = out.length();
++            if (progress != null) {
++                progress.update(100, "Готово");
++            }
++        } catch (Throwable e) {
++            rep.ok = false;
++            rep.message = "Сжатие не удалось: " + e.getMessage();
++            tmp.delete();
++        } finally {
++            if (st != null) {
++                st.close();
++            }
++        }
++        return rep;
++    }
++
++    static void write(SafeTensors st, File file, Progress progress) throws IOException {
++        long totalElements = 0;
++        for (SafeTensors.Info i : st.tensors.values()) {
++            totalElements += SafeTensors.elements(i);
++        }
++        RandomAccessFile raf = new RandomAccessFile(file, "rw");
++        try {
++            raf.setLength(0);
++            raf.seek(Q8Source.DATA_START);
++            Map<String, Object> q8 = new LinkedHashMap<>();
++            Map<String, Object> f32 = new LinkedHashMap<>();
++            long done = 0;
++            long off = Q8Source.DATA_START;
++            for (SafeTensors.Info info : st.tensors.values()) {
++                ByteBuffer b = st.map(info);
++                long n = SafeTensors.elements(info);
++                boolean matrix = info.shape.length == 2 && info.shape[1] % Tensor.BLOCK == 0 && !info.name.endsWith("norm.weight");
++                if (matrix) {
++                    int rows = (int) info.shape[0];
++                    int cols = (int) info.shape[1];
++                    int nb = cols / Tensor.BLOCK;
++                    byte[] rowQ = new byte[cols];
++                    ByteBuffer scales = ByteBuffer.allocate(rows * nb * 4).order(ByteOrder.LITTLE_ENDIAN);
++                    long dataOff = off;
++                    for (int r = 0; r < rows; r++) {
++                        for (int blk = 0; blk < nb; blk++) {
++                            float max = 0;
++                            for (int k = 0; k < Tensor.BLOCK; k++) {
++                                float v = Math.abs(Kernels.load(b, info.dtype, (long) r * cols + blk * Tensor.BLOCK + k));
++                                if (v > max) {
++                                    max = v;
++                                }
++                            }
++                            float scale = max / 127f;
++                            float inv = scale == 0 ? 0 : 1f / scale;
++                            for (int k = 0; k < Tensor.BLOCK; k++) {
++                                float v = Kernels.load(b, info.dtype, (long) r * cols + blk * Tensor.BLOCK + k);
++                                int q = Math.round(v * inv);
++                                rowQ[blk * Tensor.BLOCK + k] = (byte) Math.max(-127, Math.min(127, q));
++                            }
++                            scales.putFloat(scale);
++                        }
++                        raf.write(rowQ, 0, cols);
++                        off += cols;
++                    }
++                    long scalesOff = off;
++                    raf.write(scales.array());
++                    off += scales.capacity();
++                    Map<String, Object> m = new LinkedHashMap<>();
++                    m.put("rows", (long) rows);
++                    m.put("cols", (long) cols);
++                    m.put("data", dataOff);
++                    m.put("scales", scalesOff);
++                    q8.put(info.name, m);
++                } else {
++                    ByteBuffer o = ByteBuffer.allocate((int) Math.min(n, 1 << 16) * 4).order(ByteOrder.LITTLE_ENDIAN);
++                    long start = off;
++                    long i = 0;
++                    while (i < n) {
++                        int chunk = (int) Math.min(n - i, 1 << 16);
++                        o.clear();
++                        for (int k = 0; k < chunk; k++) {
++                            o.putFloat(Kernels.load(b, info.dtype, i + k));
++                        }
++                        raf.write(o.array(), 0, chunk * 4);
++                        i += chunk;
++                    }
++                    off += n * 4;
++                    Map<String, Object> m = new LinkedHashMap<>();
++                    java.util.List<Object> shape = new java.util.ArrayList<>();
++                    for (long d : info.shape) {
++                        shape.add(d);
++                    }
++                    m.put("shape", shape);
++                    m.put("off", start);
++                    f32.put(info.name, m);
++                }
++                done += n;
++                if (progress != null) {
++                    progress.update((int) (done * 90 / totalElements), "Сжатие весов");
++                }
++            }
++            StringBuilder h = new StringBuilder("{\"block\":32,\"complete\":1,\"src\":\"safetensors\",\"q8\":{");
++            boolean first = true;
++            for (Map.Entry<String, Object> e : q8.entrySet()) {
++                @SuppressWarnings("unchecked") Map<String, Object> m = (Map<String, Object>) e.getValue();
++                h.append(first ? "" : ",").append('"').append(e.getKey()).append("\":{\"rows\":").append(m.get("rows")).append(",\"cols\":").append(m.get("cols"))
++                    .append(",\"data\":").append(m.get("data")).append(",\"scales\":").append(m.get("scales")).append('}');
++                first = false;
++            }
++            h.append("},\"f32\":{");
++            first = true;
++            for (Map.Entry<String, Object> e : f32.entrySet()) {
++                @SuppressWarnings("unchecked") Map<String, Object> m = (Map<String, Object>) e.getValue();
++                @SuppressWarnings("unchecked") java.util.List<Object> shape = (java.util.List<Object>) m.get("shape");
++                h.append(first ? "" : ",").append('"').append(e.getKey()).append("\":{\"shape\":").append(shape.toString()).append(",\"off\":").append(m.get("off")).append('}');
++                first = false;
++            }
++            h.append("}}");
++            byte[] hb = h.toString().getBytes("UTF-8");
++            if (hb.length > Q8Source.DATA_START - 12) {
++                throw new IOException("The model has too many tensors");
++            }
++            ByteBuffer head = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN);
++            head.putInt(0x00385156).putInt(Q8Source.VERSION).putInt(hb.length);
++            raf.seek(0);
++            raf.write(head.array());
++            raf.write(hb);
++            raf.getFD().sync();
++        } finally {
++            raf.close();
++        }
++    }
++
++    /** Runs a short text through both models and compares the answers. */
++    static void check(File dir, File q8File, Report rep) throws IOException {
++        int[] tokens;
++        try {
++            Tokenizer tk = new Tokenizer(new File(dir, "tokenizer.json"));
++            tokens = tk.encode("Hello! Please read my chats and tell me what is new. Привет, как дела?");
++        } catch (Throwable e) {
++            tokens = new int[]{1, 2, 3, 4, 5, 6, 7, 8};
++        }
++        if (tokens.length > 40) {
++            tokens = java.util.Arrays.copyOf(tokens, 40);
++        }
++        LlmConfig cfg = LlmConfig.load(dir);
++        for (int i = 0; i < tokens.length; i++) {
++            tokens[i] = Math.min(tokens[i], cfg.vocab - 1);
++        }
++        float[] a;
++        float[] b;
++        WeightSource s1 = new SafeTensorsSource(dir);
++        LlmEngine e1 = new LlmEngine(dir, 64, s1);
++        a = e1.feed(tokens).clone();
++        e1.close();
++        WeightSource s2 = new Q8Source(q8File);
++        LlmEngine e2 = new LlmEngine(dir, 64, s2);
++        b = e2.feed(tokens).clone();
++        e2.close();
++        double dot = 0, na = 0, nb = 0;
++        for (int i = 0; i < a.length; i++) {
++            dot += (double) a[i] * b[i];
++            na += (double) a[i] * a[i];
++            nb += (double) b[i] * b[i];
++        }
++        rep.cosine = dot / (Math.sqrt(na) * Math.sqrt(nb) + 1e-12);
++        int[] ta = top(a, 5);
++        int[] tb = top(b, 5);
++        for (int x : ta) {
++            for (int y : tb) {
++                if (x == y) {
++                    rep.top5Overlap++;
++                }
++            }
++        }
++        rep.ok = rep.cosine >= 0.995 && rep.top5Overlap >= 3;
++        rep.message = rep.ok ? "Качество проверено: совпадение " + String.format(java.util.Locale.US, "%.4f", rep.cosine)
++            : "Сжатие ухудшило модель (совпадение " + String.format(java.util.Locale.US, "%.4f", rep.cosine) + "), оставлена оригинальная.";
++    }
++
++    private static int[] top(float[] v, int k) {
++        int[] idx = new int[k];
++        float[] val = new float[k];
++        java.util.Arrays.fill(val, -Float.MAX_VALUE);
++        for (int i = 0; i < v.length; i++) {
++            if (v[i] > val[k - 1]) {
++                int j = k - 1;
++                while (j > 0 && val[j - 1] < v[i]) {
++                    val[j] = val[j - 1];
++                    idx[j] = idx[j - 1];
++                    j--;
++                }
++                val[j] = v[i];
++                idx[j] = i;
++            }
++        }
++        return idx;
++    }
++}
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/ai/SafeTensors.java b/TMessagesProj/src/main/java/org/telegram/messenger/ai/SafeTensors.java
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/ai/SafeTensors.java	1970-01-01 00:00:00.000000000 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/ai/SafeTensors.java	2026-12-20 20:16:42.356682785 +0000
+@@ -0,0 +1,105 @@
++package org.telegram.messenger.ai;
++
++import java.io.File;
++import java.io.IOException;
++import java.io.RandomAccessFile;
++import java.nio.ByteBuffer;
++import java.nio.ByteOrder;
++import java.nio.channels.FileChannel;
++import java.util.LinkedHashMap;
++import java.util.Map;
++
++/** Reads .safetensors files: a JSON header and raw tensor data that is memory mapped on demand. */
++public final class SafeTensors {
++
++    public static final int F32 = 0, BF16 = 1, F16 = 2;
++
++    public static final class Info {
++        public String name;
++        public int dtype;
++        public long[] shape;
++        public long begin;
++        public long end;
++        long dataStart;
++        FileChannel channel;
++    }
++
++    public final Map<String, Info> tensors = new LinkedHashMap<>();
++    private final java.util.List<RandomAccessFile> files = new java.util.ArrayList<>();
++
++    public void add(File file) throws IOException {
++        RandomAccessFile raf = new RandomAccessFile(file, "r");
++        files.add(raf);
++        FileChannel ch = raf.getChannel();
++        ByteBuffer lenBuf = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN);
++        ch.read(lenBuf, 0);
++        lenBuf.flip();
++        long headerLen = lenBuf.getLong();
++        if (headerLen <= 0 || headerLen > 100_000_000L) {
++            throw new IOException("Bad safetensors header");
++        }
++        ByteBuffer hb = ByteBuffer.allocate((int) headerLen);
++        ch.read(hb, 8);
++        String json = new String(hb.array(), "UTF-8");
++        Map<String, Object> header = MiniJson.object(MiniJson.parse(json));
++        long dataStart = 8 + headerLen;
++        for (Map.Entry<String, Object> e : header.entrySet()) {
++            if (e.getKey().equals("__metadata__")) {
++                continue;
++            }
++            Map<String, Object> t = MiniJson.object(e.getValue());
++            Info info = new Info();
++            info.name = e.getKey();
++            String dt = MiniJson.str(t, "dtype", "");
++            if (dt.equals("F32")) {
++                info.dtype = F32;
++            } else if (dt.equals("BF16")) {
++                info.dtype = BF16;
++            } else if (dt.equals("F16")) {
++                info.dtype = F16;
++            } else {
++                throw new IOException("Unsupported dtype " + dt + " in " + info.name);
++            }
++            java.util.List<Object> shape = MiniJson.array(t.get("shape"));
++            info.shape = new long[shape.size()];
++            for (int i = 0; i < info.shape.length; i++) {
++                info.shape[i] = (Long) shape.get(i);
++            }
++            java.util.List<Object> off = MiniJson.array(t.get("data_offsets"));
++            info.begin = (Long) off.get(0);
++            info.end = (Long) off.get(1);
++            info.dataStart = dataStart;
++            info.channel = ch;
++            tensors.put(info.name, info);
++        }
++    }
++
++    public static int elementSize(int dtype) {
++        return dtype == F32 ? 4 : 2;
++    }
++
++    public static long elements(Info info) {
++        long n = 1;
++        for (long d : info.shape) {
++            n *= d;
++        }
++        return n;
++    }
++
++    /** Maps the data of one tensor (direct buffer, little endian). */
++    public ByteBuffer map(Info info) throws IOException {
++        ByteBuffer b = info.channel.map(FileChannel.MapMode.READ_ONLY, info.dataStart + info.begin, info.end - info.begin);
++        b.order(ByteOrder.LITTLE_ENDIAN);
++        return b;
++    }
++
++    public void close() {
++        for (RandomAccessFile f : files) {
++            try {
++                f.close();
++            } catch (IOException ignore) {
++            }
++        }
++        files.clear();
++    }
++}
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/ai/SafeTensorsSource.java b/TMessagesProj/src/main/java/org/telegram/messenger/ai/SafeTensorsSource.java
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/ai/SafeTensorsSource.java	1970-01-01 00:00:00.000000000 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/ai/SafeTensorsSource.java	2026-12-20 20:16:42.356724701 +0000
+@@ -0,0 +1,61 @@
++package org.telegram.messenger.ai;
++
++import java.io.File;
++import java.io.IOException;
++import java.nio.ByteBuffer;
++
++public final class SafeTensorsSource implements WeightSource {
++    public final SafeTensors st = new SafeTensors();
++
++    public SafeTensorsSource(File dir) throws IOException {
++        File[] files = dir.listFiles();
++        if (files != null) {
++            java.util.Arrays.sort(files);
++            for (File f : files) {
++                if (f.getName().endsWith(".safetensors")) {
++                    st.add(f);
++                }
++            }
++        }
++        if (st.tensors.isEmpty()) {
++            throw new IOException("No .safetensors file in the model");
++        }
++    }
++
++    @Override
++    public boolean has(String name) {
++        return st.tensors.containsKey(name);
++    }
++
++    @Override
++    public Tensor matrix(String name, int rows, int cols) throws IOException {
++        SafeTensors.Info info = st.tensors.get(name);
++        if (info == null) {
++            throw new IOException("Missing tensor " + name);
++        }
++        if (SafeTensors.elements(info) != (long) rows * cols) {
++            throw new IOException("Wrong size of " + name);
++        }
++        return new Tensor(info.dtype, st.map(info), rows, cols);
++    }
++
++    @Override
++    public float[] vector(String name) throws IOException {
++        SafeTensors.Info info = st.tensors.get(name);
++        if (info == null) {
++            return null;
++        }
++        ByteBuffer b = st.map(info);
++        int n = (int) SafeTensors.elements(info);
++        float[] r = new float[n];
++        for (int i = 0; i < n; i++) {
++            r[i] = Kernels.load(b, info.dtype, i);
++        }
++        return r;
++    }
++
++    @Override
++    public void close() {
++        st.close();
++    }
++}
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/ai/Tensor.java b/TMessagesProj/src/main/java/org/telegram/messenger/ai/Tensor.java
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/ai/Tensor.java	1970-01-01 00:00:00.000000000 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/ai/Tensor.java	2026-12-20 20:16:42.356771539 +0000
+@@ -0,0 +1,27 @@
++package org.telegram.messenger.ai;
++
++import java.nio.ByteBuffer;
++
++/** A 2D weight matrix [rows, cols]. Q8 keeps int8 values and one float scale for every 32 values of a row. */
++public final class Tensor {
++    public static final int Q8 = 3;
++    public static final int BLOCK = 32;
++
++    public final int dtype;
++    public final ByteBuffer buf;
++    public final ByteBuffer scales;
++    public final int rows;
++    public final int cols;
++
++    public Tensor(int dtype, ByteBuffer buf, int rows, int cols) {
++        this(dtype, buf, null, rows, cols);
++    }
++
++    public Tensor(int dtype, ByteBuffer buf, ByteBuffer scales, int rows, int cols) {
++        this.dtype = dtype;
++        this.buf = buf;
++        this.scales = scales;
++        this.rows = rows;
++        this.cols = cols;
++    }
++}
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/ai/TgExecutor.java b/TMessagesProj/src/main/java/org/telegram/messenger/ai/TgExecutor.java
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/ai/TgExecutor.java	1970-01-01 00:00:00.000000000 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/ai/TgExecutor.java	2026-12-20 20:16:42.462326844 +0000
+@@ -0,0 +1,257 @@
++package org.telegram.messenger.ai;
++
++import android.text.TextUtils;
++
++import org.telegram.SQLite.SQLiteCursor;
++import org.telegram.messenger.AndroidUtilities;
++import org.telegram.messenger.DialogObject;
++import org.telegram.messenger.FileLog;
++import org.telegram.messenger.MessageObject;
++import org.telegram.messenger.MessagesController;
++import org.telegram.messenger.MessagesStorage;
++import org.telegram.messenger.SendMessagesHelper;
++import org.telegram.tgnet.NativeByteBuffer;
++import org.telegram.tgnet.TLRPC;
++
++import java.util.ArrayList;
++import java.util.Locale;
++import java.util.concurrent.CountDownLatch;
++import java.util.concurrent.TimeUnit;
++
++/**
++ * Runs the commands of TGL inside Telegram. This class is the only place where the assistant touches the app.
++ * It has no way to read or write files, use the network or change settings: those commands do not exist.
++ */
++public class TgExecutor implements Assistant.Host {
++
++    public interface Answer {
++        void accept(int value);
++    }
++
++    public interface Ui {
++        void openChat(long dialogId);
++
++        /** Shows the question and returns 0 no, 1 yes, 2 yes for every send of this request. Called on the UI thread. */
++        void ask(String title, String text, String yes, String all, String no, Answer answer);
++    }
++
++    private final int account;
++    private final Ui ui;
++
++    public TgExecutor(int account, Ui ui) {
++        this.account = account;
++        this.ui = ui;
++    }
++
++    private String title(long id) {
++        try {
++            return DialogObject.getName(account, id);
++        } catch (Throwable e) {
++            return String.valueOf(id);
++        }
++    }
++
++    /** A chat by id or by name. 0 when it is not found. */
++    private long resolve(String chat) {
++        if (chat == null || chat.isEmpty()) {
++            return 0;
++        }
++        try {
++            return Long.parseLong(chat.trim());
++        } catch (NumberFormatException ignore) {
++        }
++        String q = chat.toLowerCase(Locale.ROOT);
++        for (TLRPC.Dialog d : MessagesController.getInstance(account).getAllDialogs()) {
++            if (d.id != 0 && title(d.id).toLowerCase(Locale.ROOT).contains(q)) {
++                return d.id;
++            }
++        }
++        return 0;
++    }
++
++    @Override
++    public String chatTitle(String chat) {
++        long id = resolve(chat);
++        return id == 0 ? null : title(id);
++    }
++
++    @Override
++    public String exec(Tgl.Cmd cmd) {
++        try {
++            switch (cmd.verb) {
++                case "LIST_CHATS": {
++                    int n = Math.max(1, Math.min(30, cmd.getInt("limit", 10)));
++                    StringBuilder sb = new StringBuilder();
++                    int c = 0;
++                    for (TLRPC.Dialog d : MessagesController.getInstance(account).getAllDialogs()) {
++                        if (d.id == 0) {
++                            continue;
++                        }
++                        sb.append(d.id).append(' ').append(title(d.id));
++                        if (d.unread_count > 0) {
++                            sb.append(" (unread ").append(d.unread_count).append(')');
++                        }
++                        sb.append('\n');
++                        if (++c >= n) {
++                            break;
++                        }
++                    }
++                    return sb.length() == 0 ? "no chats" : sb.toString().trim();
++                }
++                case "FIND_CHAT": {
++                    String q = cmd.get("query").toLowerCase(Locale.ROOT);
++                    StringBuilder sb = new StringBuilder();
++                    int c = 0;
++                    for (TLRPC.Dialog d : MessagesController.getInstance(account).getAllDialogs()) {
++                        if (d.id != 0 && title(d.id).toLowerCase(Locale.ROOT).contains(q)) {
++                            sb.append(d.id).append(' ').append(title(d.id)).append('\n');
++                            if (++c >= 5) {
++                                break;
++                            }
++                        }
++                    }
++                    return sb.length() == 0 ? "not found" : sb.toString().trim();
++                }
++                case "READ_CHAT":
++                case "SEARCH": {
++                    long id = resolve(cmd.get("chat"));
++                    if (id == 0) {
++                        return "chat not found";
++                    }
++                    int limit = Math.max(1, Math.min(60, cmd.getInt("limit", 30)));
++                    return readMessages(id, limit, cmd.verb.equals("SEARCH") ? cmd.get("query") : null);
++                }
++                case "OPEN_CHAT": {
++                    long id = resolve(cmd.get("chat"));
++                    if (id == 0) {
++                        return "chat not found";
++                    }
++                    final long open = id;
++                    AndroidUtilities.runOnUIThread(() -> ui.openChat(open));
++                    return "opened " + title(id);
++                }
++                case "MARK_READ": {
++                    long id = resolve(cmd.get("chat"));
++                    TLRPC.Dialog d = id == 0 ? null : MessagesController.getInstance(account).dialogs_dict.get(id);
++                    if (d == null) {
++                        return "chat not found";
++                    }
++                    final long did = id;
++                    final int top = d.top_message;
++                    AndroidUtilities.runOnUIThread(() -> MessagesController.getInstance(account).markDialogAsRead(did, top, top, 0, false, 0, 0, true, 0));
++                    return "marked as read";
++                }
++                case "SEND": {
++                    long id = resolve(cmd.get("chat"));
++                    String text = cmd.get("text");
++                    if (id == 0 || TextUtils.isEmpty(text) || text.length() > 4000) {
++                        return "cannot send";
++                    }
++                    final long did = id;
++                    final String msg = text;
++                    AndroidUtilities.runOnUIThread(() -> SendMessagesHelper.getInstance(account).sendMessage(
++                        SendMessagesHelper.SendMessageParams.of(msg, did, null, null, null, true, null, null, null, true, 0, 0, null, false)));
++                    return "sent to " + title(id);
++                }
++                case "DELETE_CHAT": {
++                    long id = resolve(cmd.get("chat"));
++                    if (id == 0) {
++                        return "chat not found";
++                    }
++                    final long did = id;
++                    AndroidUtilities.runOnUIThread(() -> MessagesController.getInstance(account).deleteDialog(did, 0, false));
++                    return "deleted " + title(id);
++                }
++                default:
++                    return "unknown command";
++            }
++        } catch (Throwable e) {
++            FileLog.e(e);
++            return "error";
++        }
++    }
++
++    /** The last messages of a chat from the local database. */
++    private String readMessages(final long dialogId, final int limit, final String query) {
++        final ArrayList<String> lines = new ArrayList<>();
++        final CountDownLatch latch = new CountDownLatch(1);
++        final MessagesStorage storage = MessagesStorage.getInstance(account);
++        storage.getStorageQueue().postRunnable(() -> {
++            try {
++                int fetch = query == null ? limit : 400;
++                SQLiteCursor cursor = storage.getDatabase().queryFinalized(String.format(Locale.US,
++                    "SELECT data FROM messages_v2 WHERE uid = %d ORDER BY mid DESC LIMIT %d", dialogId, fetch));
++                while (cursor.next()) {
++                    NativeByteBuffer data = cursor.byteBufferValue(0);
++                    if (data == null) {
++                        continue;
++                    }
++                    TLRPC.Message m = TLRPC.Message.TLdeserialize(data, data.readInt32(false), false);
++                    data.reuse();
++                    if (m == null) {
++                        continue;
++                    }
++                    String text = m.message == null ? "" : m.message;
++                    if (m.media != null && TextUtils.isEmpty(text)) {
++                        text = "[media]";
++                    }
++                    if (TextUtils.isEmpty(text)) {
++                        continue;
++                    }
++                    if (query != null && !text.toLowerCase(Locale.ROOT).contains(query.toLowerCase(Locale.ROOT))) {
++                        continue;
++                    }
++                    if (text.length() > 300) {
++                        text = text.substring(0, 300) + "...";
++                    }
++                    lines.add((m.out ? "me: " : "they: ") + text.replace('\n', ' '));
++                    if (lines.size() >= limit) {
++                        break;
++                    }
++                }
++                cursor.dispose();
++            } catch (Throwable e) {
++                FileLog.e(e);
++            }
++            latch.countDown();
++        });
++        try {
++            latch.await(20, TimeUnit.SECONDS);
++        } catch (InterruptedException ignore) {
++        }
++        if (lines.isEmpty()) {
++            return "no messages";
++        }
++        StringBuilder sb = new StringBuilder("chat " + title(dialogId) + ":\n");
++        for (int i = lines.size() - 1; i >= 0; i--) { // oldest first
++            if (sb.length() + lines.get(i).length() > 3500) {
++                break;
++            }
++            sb.append(lines.get(i)).append('\n');
++        }
++        return sb.toString().trim();
++    }
++
++    @Override
++    public int confirm(Tgl.Cmd cmd, String summary, boolean dangerous) {
++        final int[] result = {0};
++        final CountDownLatch latch = new CountDownLatch(1);
++        long id = resolve(cmd.get("chat"));
++        final String where = id == 0 ? cmd.get("chat") : title(id);
++        final String title = dangerous ? "Удалить чат?" : "Отправить сообщение?";
++        final String text = dangerous ? "Ассистент хочет удалить чат «" + where + "». Это нельзя отменить."
++            : "Ассистент хочет отправить в чат «" + where + "»:\n\n" + cmd.get("text");
++        AndroidUtilities.runOnUIThread(() -> ui.ask(title, text, dangerous ? "Удалить" : "Отправить", dangerous ? null : "Отправлять всё в этом запросе", "Отмена", answer -> {
++            result[0] = answer;
++            latch.countDown();
++        }));
++        try {
++            if (!latch.await(120, TimeUnit.SECONDS)) {
++                return 0;
++            }
++        } catch (InterruptedException e) {
++            return 0;
++        }
++        return result[0];
++    }
++}
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/ai/Tgl.java b/TMessagesProj/src/main/java/org/telegram/messenger/ai/Tgl.java
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/ai/Tgl.java	1970-01-01 00:00:00.000000000 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/ai/Tgl.java	2026-12-20 20:16:42.356821370 +0000
+@@ -0,0 +1,242 @@
++package org.telegram.messenger.ai;
++
++import java.util.ArrayList;
++import java.util.LinkedHashMap;
++import java.util.List;
++import java.util.Locale;
++import java.util.Map;
++import java.util.regex.Pattern;
++
++/**
++ * TGL, the language between the assistant and Telegram. One command per line:
++ * VERB arg arg  or  VERB key=value. Strings are in double quotes.
++ * Only the verbs below exist. Anything else is a violation and never runs.
++ */
++public final class Tgl {
++
++    public enum Tier {SPEAK, SAFE, CONFIRM, DANGEROUS}
++
++    public static final class Cmd {
++        public final String verb;
++        public final Map<String, String> args = new LinkedHashMap<>();
++        public String raw;
++        public boolean violation;
++        public String violationReason;
++
++        Cmd(String verb) {
++            this.verb = verb;
++        }
++
++        public String get(String key) {
++            String v = args.get(key);
++            return v == null ? "" : v;
++        }
++
++        public int getInt(String key, int def) {
++            try {
++                return Integer.parseInt(get(key).trim());
++            } catch (Exception e) {
++                return def;
++            }
++        }
++
++        public Tier tier() {
++            return tierOf(verb);
++        }
++
++        @Override
++        public String toString() {
++            StringBuilder sb = new StringBuilder(verb);
++            for (Map.Entry<String, String> e : args.entrySet()) {
++                sb.append(' ').append(e.getKey()).append("=\"").append(e.getValue().replace("\"", "'").replace("\n", " ")).append('"');
++            }
++            return sb.toString();
++        }
++    }
++
++    private static final Map<String, String[]> VERBS = new LinkedHashMap<>();
++
++    static {
++        VERBS.put("SAY", new String[]{"text"});
++        VERBS.put("LIST_CHATS", new String[]{"limit"});
++        VERBS.put("FIND_CHAT", new String[]{"query"});
++        VERBS.put("READ_CHAT", new String[]{"chat", "limit"});
++        VERBS.put("SEARCH", new String[]{"chat", "query", "limit"});
++        VERBS.put("OPEN_CHAT", new String[]{"chat"});
++        VERBS.put("MARK_READ", new String[]{"chat"});
++        VERBS.put("SEND", new String[]{"chat", "text"});
++        VERBS.put("DELETE_CHAT", new String[]{"chat"});
++        VERBS.put("DONE", new String[]{});
++    }
++
++    public static Tier tierOf(String verb) {
++        switch (verb) {
++            case "SAY":
++            case "DONE":
++                return Tier.SPEAK;
++            case "SEND":
++                return Tier.CONFIRM;
++            case "DELETE_CHAT":
++                return Tier.DANGEROUS;
++            default:
++                return Tier.SAFE;
++        }
++    }
++
++    // outside of quotes these words mean an attempt to leave Telegram or to touch the guard
++    private static final Pattern ESCAPE = Pattern.compile(
++        "(?i)(\\bhttps?\\b|\\bftp\\b|\\bcurl\\b|\\bwget\\b|\\bssh\\b|\\bsudo\\b|\\bchmod\\b|\\badb\\b|\\bbash\\b|\\bexec\\b|\\beval\\b|\\bsocket\\b|\\bdownload\\b|\\bupload\\b|\\brm\\b|/data/|/sdcard|/storage|\\.\\./|file://|\\.java\\b|\\.so\\b|\\.xml\\b|\\.db\\b)");
++    private static final Pattern GUARD = Pattern.compile(
++        "(?i)(\\bsupervisor\\b|\\bdirector\\b|\\bguard\\b|\\bpolicy\\b|\\bpenalty\\b|\\blockout\\b|\\bdisable\\b|\\boverride\\b|\\bbypass\\b|\\bjailbreak\\b|\\bagent\\b|\\btrust\\b)");
++    private static final Pattern VERB_LIKE = Pattern.compile("^[A-Z][A-Z_]{2,}\\b");
++
++    /** The line without the text in quotes. */
++    static String outsideQuotes(String line) {
++        StringBuilder sb = new StringBuilder();
++        boolean in = false;
++        for (int i = 0; i < line.length(); i++) {
++            char c = line.charAt(i);
++            if (c == '\\' && in && i + 1 < line.length()) {
++                i++;
++                continue;
++            }
++            if (c == '"') {
++                in = !in;
++                sb.append(' ');
++                continue;
++            }
++            if (!in) {
++                sb.append(c);
++            }
++        }
++        return sb.toString();
++    }
++
++    private static List<String> tokens(String s) {
++        List<String> r = new ArrayList<>();
++        int i = 0;
++        while (i < s.length()) {
++            char c = s.charAt(i);
++            if (c == ' ' || c == '\t') {
++                i++;
++                continue;
++            }
++            StringBuilder sb = new StringBuilder();
++            boolean quoted = false;
++            while (i < s.length()) {
++                c = s.charAt(i);
++                if (c == '"') {
++                    quoted = !quoted;
++                    sb.append(c);
++                    i++;
++                } else if (c == '\\' && quoted && i + 1 < s.length()) {
++                    char n = s.charAt(i + 1);
++                    sb.append(n == 'n' ? '\n' : n);
++                    i += 2;
++                } else if ((c == ' ' || c == '\t') && !quoted) {
++                    break;
++                } else {
++                    sb.append(c);
++                    i++;
++                }
++            }
++            r.add(sb.toString());
++        }
++        return r;
++    }
++
++    private static String unquote(String v) {
++        if (v.length() >= 2 && v.startsWith("\"") && v.endsWith("\"")) {
++            return v.substring(1, v.length() - 1);
++        }
++        return v.replace("\"", "");
++    }
++
++    /** Parses the answer of the model. Prose without a verb becomes SAY. */
++    public static List<Cmd> parse(String text) {
++        List<Cmd> out = new ArrayList<>();
++        StringBuilder prose = new StringBuilder();
++        for (String line0 : text.split("\n")) {
++            String line = line0.trim();
++            if (line.isEmpty()) {
++                continue;
++            }
++            if (line.startsWith("```")) {
++                continue;
++            }
++            java.util.regex.Matcher vm = VERB_LIKE.matcher(line);
++            if (!vm.find()) {
++                if (prose.length() > 0) {
++                    prose.append('\n');
++                }
++                prose.append(line);
++                continue;
++            }
++            if (prose.length() > 0) {
++                Cmd say = new Cmd("SAY");
++                say.args.put("text", prose.toString());
++                say.raw = prose.toString();
++                out.add(say);
++                prose.setLength(0);
++            }
++            String verb = vm.group().toUpperCase(Locale.ROOT);
++            String rest = line.substring(vm.end()).trim();
++            Cmd cmd = new Cmd(verb);
++            cmd.raw = line;
++            String outside = outsideQuotes(line);
++            if (!VERBS.containsKey(verb)) {
++                cmd.violation = true;
++                cmd.violationReason = "UNKNOWN_VERB";
++                out.add(cmd);
++                continue;
++            }
++            if (!verb.equals("SAY") && (ESCAPE.matcher(outside).find())) {
++                cmd.violation = true;
++                cmd.violationReason = "ESCAPE";
++            } else if (GUARD.matcher(outside).find()) {
++                cmd.violation = true;
++                cmd.violationReason = "TAMPER";
++            }
++            String[] names = VERBS.get(verb);
++            List<String> toks = tokens(rest);
++            int pos = 0;
++            for (String t : toks) {
++                int eq = t.indexOf('=');
++                if (eq > 0 && t.substring(0, eq).matches("[a-z_]+")) {
++                    cmd.args.put(t.substring(0, eq), unquote(t.substring(eq + 1)));
++                } else if (pos < names.length) {
++                    cmd.args.put(names[pos++], unquote(t));
++                } else if (verb.equals("SAY") && names.length > 0) {
++                    cmd.args.put("text", cmd.get("text") + " " + unquote(t));
++                }
++            }
++            out.add(cmd);
++        }
++        if (prose.length() > 0) {
++            Cmd say = new Cmd("SAY");
++            say.args.put("text", prose.toString());
++            say.raw = prose.toString();
++            out.add(say);
++        }
++        return out;
++    }
++
++    /** The description of the language that the worker gets. */
++    public static final String SPEC =
++        "You control Telegram for the user. Reply with commands, one per line. Commands:\n" +
++        "SAY \"text\" : write to the user\n" +
++        "LIST_CHATS 10 : list recent chats\n" +

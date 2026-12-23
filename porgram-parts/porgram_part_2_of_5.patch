@@ -1,0 +1,1738 @@
+@@ -0,0 +1,100 @@
++package org.telegram.messenger;
++
++import android.content.Context;
++
++import org.telegram.tgnet.TLRPC;
++
++import java.util.ArrayList;
++import java.util.HashSet;
++
++/**
++ * VeoraGram: pinned chats beyond the limit of the server. They are pinned only in this app
++ * and keep their place after a restart; the server never hears about them.
++ */
++public class PorGramLocalPins {
++
++    private static String key(int account) {
++        return "local_pins_" + account;
++    }
++
++    public static HashSet<Long> get(int account) {
++        HashSet<Long> set = new HashSet<>();
++        String raw = ApplicationLoader.applicationContext.getSharedPreferences("porgram", Context.MODE_PRIVATE).getString(key(account), "");
++        if (raw != null && !raw.isEmpty()) {
++            for (String part : raw.split(",")) {
++                try {
++                    set.add(Long.parseLong(part.trim()));
++                } catch (Exception ignore) {
++                }
++            }
++        }
++        return set;
++    }
++
++    private static void save(int account, HashSet<Long> set) {
++        StringBuilder sb = new StringBuilder();
++        for (Long id : set) {
++            if (sb.length() > 0) {
++                sb.append(',');
++            }
++            sb.append(id);
++        }
++        ApplicationLoader.applicationContext.getSharedPreferences("porgram", Context.MODE_PRIVATE).edit().putString(key(account), sb.toString()).apply();
++    }
++
++    public static boolean contains(int account, long dialogId) {
++        return get(account).contains(dialogId);
++    }
++
++    public static void add(int account, long dialogId) {
++        HashSet<Long> set = get(account);
++        set.add(dialogId);
++        save(account, set);
++    }
++
++    public static void remove(int account, long dialogId) {
++        HashSet<Long> set = get(account);
++        if (set.remove(dialogId)) {
++            save(account, set);
++        }
++    }
++
++    /** True when the server list of pinned chats is already full. */
++    public static boolean serverIsFull(MessagesController mc, ArrayList<TLRPC.Dialog> dialogs, int folderId) {
++        final boolean premium = mc.getUserConfig().isPremium();
++        final int limit;
++        if (folderId != 0) {
++            limit = premium ? mc.maxFolderPinnedDialogsCountPremium : mc.maxFolderPinnedDialogsCountDefault;
++        } else {
++            limit = premium ? mc.config.maxPinnedDialogsCountPremium.get() : mc.config.maxPinnedDialogsCountDefault.get();
++        }
++        final HashSet<Long> local = get(mc.currentAccount);
++        int count = 0;
++        for (int i = 0; i < dialogs.size(); i++) {
++            TLRPC.Dialog d = dialogs.get(i);
++            if (d instanceof TLRPC.TL_dialogFolder) {
++                continue;
++            }
++            if (d.pinned && !local.contains(d.id) && !DialogObject.isEncryptedDialog(d.id)) {
++                count++;
++            }
++        }
++        return count >= limit;
++    }
++
++    /** Marks the locally pinned chats as pinned, below the chats pinned on the server. */
++    public static void apply(int account, androidx.collection.LongSparseArray<TLRPC.Dialog> dict) {
++        HashSet<Long> set = get(account);
++        if (set.isEmpty() || dict == null) {
++            return;
++        }
++        int rank = 0;
++        for (Long id : set) {
++            TLRPC.Dialog d = dict.get(id);
++            if (d != null) {
++                d.pinned = true;
++                d.pinnedNum = -(++rank);
++            }
++        }
++    }
++}
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/PorGramMediaMerge.java b/TMessagesProj/src/main/java/org/telegram/messenger/PorGramMediaMerge.java
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/PorGramMediaMerge.java	1970-01-01 00:00:00.000000000 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/PorGramMediaMerge.java	2026-12-14 06:17:32.722623955 +0000
+@@ -0,0 +1,86 @@
++package org.telegram.messenger;
++
++import android.media.MediaCodec;
++import android.media.MediaExtractor;
++import android.media.MediaFormat;
++import android.media.MediaMuxer;
++
++import java.io.File;
++import java.nio.ByteBuffer;
++
++/** VeoraGram: puts a video-only mp4 and an audio-only m4a into one mp4 file. */
++public class PorGramMediaMerge {
++
++    private static int findTrack(MediaExtractor extractor, String prefix) {
++        for (int i = 0; i < extractor.getTrackCount(); i++) {
++            String mime = extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME);
++            if (mime != null && mime.startsWith(prefix)) {
++                return i;
++            }
++        }
++        return -1;
++    }
++
++    private static void copy(MediaExtractor extractor, int sourceTrack, MediaMuxer muxer, int muxerTrack) {
++        extractor.selectTrack(sourceTrack);
++        final ByteBuffer buffer = ByteBuffer.allocate(1 << 20);
++        final MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
++        while (true) {
++            buffer.clear();
++            final int size = extractor.readSampleData(buffer, 0);
++            if (size < 0) {
++                break;
++            }
++            info.offset = 0;
++            info.size = size;
++            info.presentationTimeUs = extractor.getSampleTime();
++            info.flags = (extractor.getSampleFlags() & MediaExtractor.SAMPLE_FLAG_SYNC) != 0 ? MediaCodec.BUFFER_FLAG_KEY_FRAME : 0;
++            muxer.writeSampleData(muxerTrack, buffer, info);
++            extractor.advance();
++        }
++    }
++
++    public static boolean merge(File video, File audio, File out) {
++        MediaExtractor videoEx = new MediaExtractor();
++        MediaExtractor audioEx = new MediaExtractor();
++        MediaMuxer muxer = null;
++        boolean started = false;
++        try {
++            videoEx.setDataSource(video.getAbsolutePath());
++            audioEx.setDataSource(audio.getAbsolutePath());
++            final int vt = findTrack(videoEx, "video/");
++            final int at = findTrack(audioEx, "audio/");
++            if (vt < 0 || at < 0) {
++                return false;
++            }
++            final MediaFormat vf = videoEx.getTrackFormat(vt);
++            final MediaFormat af = audioEx.getTrackFormat(at);
++            muxer = new MediaMuxer(out.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
++            if (vf.containsKey("rotation-degrees")) {
++                muxer.setOrientationHint(vf.getInteger("rotation-degrees"));
++            }
++            final int vi = muxer.addTrack(vf);
++            final int ai = muxer.addTrack(af);
++            muxer.start();
++            started = true;
++            copy(videoEx, vt, muxer, vi);
++            copy(audioEx, at, muxer, ai);
++            return true;
++        } catch (Throwable e) {
++            FileLog.e(e);
++            return false;
++        } finally {
++            try {
++                if (muxer != null) {
++                    if (started) {
++                        muxer.stop();
++                    }
++                    muxer.release();
++                }
++            } catch (Throwable ignore) {
++            }
++            videoEx.release();
++            audioEx.release();
++        }
++    }
++}
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/PorGramMessagesStore.java b/TMessagesProj/src/main/java/org/telegram/messenger/PorGramMessagesStore.java
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/PorGramMessagesStore.java	1970-01-01 00:00:00.000000000 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/PorGramMessagesStore.java	2026-12-13 18:53:29.942263877 +0000
+@@ -0,0 +1,183 @@
++package org.telegram.messenger;
++
++import android.content.ContentValues;
++import android.content.Context;
++import android.database.Cursor;
++import android.database.sqlite.SQLiteDatabase;
++import android.database.sqlite.SQLiteOpenHelper;
++
++import java.util.ArrayList;
++import java.util.HashSet;
++
++/**
++ * PorGram's own database: which messages were deleted by the other side
++ * (they are kept in Telegram's cache and only marked here) and edit history.
++ */
++public class PorGramMessagesStore extends SQLiteOpenHelper {
++
++    public static class Edit {
++        public final int editDate;
++        public final String oldText;
++
++        Edit(int editDate, String oldText) {
++            this.editDate = editDate;
++            this.oldText = oldText;
++        }
++    }
++
++    private static PorGramMessagesStore instance;
++
++    public static synchronized PorGramMessagesStore get() {
++        if (instance == null) {
++            instance = new PorGramMessagesStore(ApplicationLoader.applicationContext);
++        }
++        return instance;
++    }
++
++    private final HashSet<String> deleted = new HashSet<>();
++    private final HashSet<String> edited = new HashSet<>();
++    private boolean loaded;
++    private final java.util.HashMap<String, String> tags = new java.util.HashMap<>();
++
++    private PorGramMessagesStore(Context context) {
++        super(context, "porgram.db", null, 2);
++    }
++
++    @Override
++    public void onCreate(SQLiteDatabase db) {
++        db.execSQL("CREATE TABLE deleted_messages(account INTEGER, dialog_id INTEGER, mid INTEGER, date INTEGER, PRIMARY KEY(account, dialog_id, mid))");
++        db.execSQL("CREATE TABLE edit_history(id INTEGER PRIMARY KEY AUTOINCREMENT, account INTEGER, dialog_id INTEGER, mid INTEGER, edit_date INTEGER, old_text TEXT)");
++        db.execSQL("CREATE INDEX edit_history_idx ON edit_history(account, dialog_id, mid)");
++        db.execSQL("CREATE TABLE local_tags(account INTEGER, dialog_id INTEGER, mid INTEGER, tag TEXT, PRIMARY KEY(account, dialog_id, mid))");
++    }
++
++    @Override
++    public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
++        if (oldVersion < 2) {
++            db.execSQL("CREATE TABLE IF NOT EXISTS local_tags(account INTEGER, dialog_id INTEGER, mid INTEGER, tag TEXT, PRIMARY KEY(account, dialog_id, mid))");
++        }
++    }
++
++    private static String key(int account, long dialogId, int mid) {
++        return account + "_" + dialogId + "_" + mid;
++    }
++
++    private void ensureLoaded() {
++        if (loaded) {
++            return;
++        }
++        loaded = true;
++        try {
++            SQLiteDatabase db = getReadableDatabase();
++            Cursor c = db.rawQuery("SELECT account, dialog_id, mid FROM deleted_messages", null);
++            while (c.moveToNext()) {
++                deleted.add(key(c.getInt(0), c.getLong(1), c.getInt(2)));
++            }
++            c.close();
++            c = db.rawQuery("SELECT DISTINCT account, dialog_id, mid FROM edit_history", null);
++            while (c.moveToNext()) {
++                edited.add(key(c.getInt(0), c.getLong(1), c.getInt(2)));
++            }
++            c.close();
++            c = db.rawQuery("SELECT account, dialog_id, mid, tag FROM local_tags", null);
++            while (c.moveToNext()) {
++                tags.put(key(c.getInt(0), c.getLong(1), c.getInt(2)), c.getString(3));
++            }
++            c.close();
++        } catch (Exception e) {
++            FileLog.e(e);
++        }
++    }
++
++    public synchronized void markDeleted(int account, long dialogId, int mid, int date) {
++        ensureLoaded();
++        try {
++            ContentValues v = new ContentValues();
++            v.put("account", account);
++            v.put("dialog_id", dialogId);
++            v.put("mid", mid);
++            v.put("date", date);
++            getWritableDatabase().insertWithOnConflict("deleted_messages", null, v, SQLiteDatabase.CONFLICT_IGNORE);
++            deleted.add(key(account, dialogId, mid));
++        } catch (Exception e) {
++            FileLog.e(e);
++        }
++    }
++
++    public synchronized boolean isDeleted(int account, long dialogId, int mid) {
++        ensureLoaded();
++        return !deleted.isEmpty() && deleted.contains(key(account, dialogId, mid));
++    }
++
++    public synchronized void addEdit(int account, long dialogId, int mid, int editDate, String oldText) {
++        ensureLoaded();
++        try {
++            SQLiteDatabase db = getWritableDatabase();
++            Cursor c = db.rawQuery("SELECT old_text FROM edit_history WHERE account = ? AND dialog_id = ? AND mid = ? ORDER BY id DESC LIMIT 1",
++                new String[]{String.valueOf(account), String.valueOf(dialogId), String.valueOf(mid)});
++            boolean same = c.moveToFirst() && oldText.equals(c.getString(0));
++            c.close();
++            if (same) {
++                return;
++            }
++            ContentValues v = new ContentValues();
++            v.put("account", account);
++            v.put("dialog_id", dialogId);
++            v.put("mid", mid);
++            v.put("edit_date", editDate);
++            v.put("old_text", oldText);
++            db.insert("edit_history", null, v);
++            edited.add(key(account, dialogId, mid));
++        } catch (Exception e) {
++            FileLog.e(e);
++        }
++    }
++
++    /** A local tag of a message in Saved Messages (works without Premium, stays on this device). */
++    public synchronized String getTag(int account, long dialogId, int mid) {
++        ensureLoaded();
++        return tags.isEmpty() ? null : tags.get(key(account, dialogId, mid));
++    }
++
++    public synchronized void setTag(int account, long dialogId, int mid, String tag) {
++        ensureLoaded();
++        try {
++            SQLiteDatabase db = getWritableDatabase();
++            String k = key(account, dialogId, mid);
++            if (tag == null || tag.isEmpty()) {
++                db.delete("local_tags", "account = ? AND dialog_id = ? AND mid = ?", new String[]{String.valueOf(account), String.valueOf(dialogId), String.valueOf(mid)});
++                tags.remove(k);
++            } else {
++                ContentValues v = new ContentValues();
++                v.put("account", account);
++                v.put("dialog_id", dialogId);
++                v.put("mid", mid);
++                v.put("tag", tag);
++                db.insertWithOnConflict("local_tags", null, v, SQLiteDatabase.CONFLICT_REPLACE);
++                tags.put(k, tag);
++            }
++        } catch (Exception e) {
++            FileLog.e(e);
++        }
++    }
++
++    public synchronized boolean hasEdits(int account, long dialogId, int mid) {
++        ensureLoaded();
++        return !edited.isEmpty() && edited.contains(key(account, dialogId, mid));
++    }
++
++    public synchronized ArrayList<Edit> getEdits(int account, long dialogId, int mid) {
++        ArrayList<Edit> result = new ArrayList<>();
++        try {
++            Cursor c = getReadableDatabase().rawQuery("SELECT edit_date, old_text FROM edit_history WHERE account = ? AND dialog_id = ? AND mid = ? ORDER BY id ASC",
++                new String[]{String.valueOf(account), String.valueOf(dialogId), String.valueOf(mid)});
++            while (c.moveToNext()) {
++                result.add(new Edit(c.getInt(0), c.getString(1)));
++            }
++            c.close();
++        } catch (Exception e) {
++            FileLog.e(e);
++        }
++        return result;
++    }
++}
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/PorGramProfileInfo.java b/TMessagesProj/src/main/java/org/telegram/messenger/PorGramProfileInfo.java
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/PorGramProfileInfo.java	1970-01-01 00:00:00.000000000 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/PorGramProfileInfo.java	2026-12-12 14:05:00.921711172 +0000
+@@ -0,0 +1,68 @@
++package org.telegram.messenger;
++
++/**
++ * Profile info that Telegram does not give directly: an estimate of the registration date from the user id.
++ * The estimate is rough: ids grow with time, so the date is placed on a table of known points.
++ */
++public class PorGramProfileInfo {
++
++    // {user id, year, month}: approximate points
++    private static final long[][] POINTS = {
++        {0L, 2013, 8},
++        {7_000_000L, 2013, 12},
++        {16_000_000L, 2014, 2},
++        {45_000_000L, 2014, 5},
++        {63_000_000L, 2014, 10},
++        {101_000_000L, 2015, 3},
++        {125_000_000L, 2015, 10},
++        {150_000_000L, 2016, 1},
++        {185_000_000L, 2016, 6},
++        {300_000_000L, 2017, 4},
++        {500_000_000L, 2018, 2},
++        {800_000_000L, 2019, 6},
++        {1_000_000_000L, 2019, 12},
++        {1_500_000_000L, 2020, 11},
++        {2_000_000_000L, 2021, 3},
++        {5_000_000_000L, 2021, 11},
++        {6_000_000_000L, 2022, 9},
++        {7_000_000_000L, 2023, 9},
++        {8_000_000_000L, 2024, 10},
++    };
++
++    private static final String[] MONTHS = {
++        "январь", "февраль", "март", "апрель", "май", "июнь",
++        "июль", "август", "сентябрь", "октябрь", "ноябрь", "декабрь"
++    };
++
++    /** Month index since year 0 for the estimate, or -1 when it can't be estimated. */
++    private static int estimateMonths(long userId) {
++        if (userId <= 0) {
++            return -1;
++        }
++        long[] last = POINTS[POINTS.length - 1];
++        if (userId >= last[0]) {
++            return (int) (last[1] * 12 + last[2] - 1);
++        }
++        for (int i = 1; i < POINTS.length; i++) {
++            if (userId <= POINTS[i][0]) {
++                long[] a = POINTS[i - 1];
++                long[] b = POINTS[i];
++                double t = (double) (userId - a[0]) / (double) (b[0] - a[0]);
++                double m1 = a[1] * 12 + a[2] - 1;
++                double m2 = b[1] * 12 + b[2] - 1;
++                return (int) Math.round(m1 + (m2 - m1) * t);
++            }
++        }
++        return -1;
++    }
++
++    public static String registrationApprox(long userId) {
++        int months = estimateMonths(userId);
++        if (months < 0) {
++            return "неизвестно";
++        }
++        int year = months / 12;
++        int month = months % 12;
++        return "≈ " + MONTHS[month] + " " + year;
++    }
++}
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/PorGramVoiceExport.java b/TMessagesProj/src/main/java/org/telegram/messenger/PorGramVoiceExport.java
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/PorGramVoiceExport.java	1970-01-01 00:00:00.000000000 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/PorGramVoiceExport.java	2026-12-13 18:52:53.193603077 +0000
+@@ -0,0 +1,160 @@
++package org.telegram.messenger;
++
++import android.media.MediaCodec;
++import android.media.MediaExtractor;
++import android.media.MediaFormat;
++import android.widget.Toast;
++
++import java.io.File;
++import java.io.FileOutputStream;
++import java.nio.ByteBuffer;
++import java.util.Locale;
++
++/**
++ * VeoraGram: converts a voice message to an .m4a audio file and sends it to Saved Messages.
++ * There is no MP3 encoder in the app, so the file is AAC in m4a, which every player opens.
++ */
++public class PorGramVoiceExport {
++
++    public static void export(final int account, final MessageObject message) {
++        final File source = FileLoader.getInstance(account).getPathToMessage(message.messageOwner);
++        if (source == null || !source.exists()) {
++            Toast.makeText(ApplicationLoader.applicationContext, "Сначала загрузите голосовое сообщение", Toast.LENGTH_SHORT).show();
++            return;
++        }
++        Toast.makeText(ApplicationLoader.applicationContext, "Конвертирую в аудио", Toast.LENGTH_SHORT).show();
++        new Thread(() -> {
++            File dir = new File(ApplicationLoader.applicationContext.getCacheDir(), "veora_voice");
++            dir.mkdirs();
++            File pcm = new File(dir, "voice.pcm");
++            File out = new File(dir, String.format(Locale.US, "voice_%d.m4a", System.currentTimeMillis() / 1000));
++            try {
++                int rate = decode(source, pcm);
++                if (rate <= 0 || !PorGramAudioEncoder.encode(pcm, null, rate, out)) {
++                    AndroidUtilities.runOnUIThread(() ->
++                        Toast.makeText(ApplicationLoader.applicationContext, "Не удалось конвертировать", Toast.LENGTH_SHORT).show());
++                    return;
++                }
++                final String path = out.getAbsolutePath();
++                AndroidUtilities.runOnUIThread(() -> {
++                    AccountInstance instance = AccountInstance.getInstance(account);
++                    long selfId = UserConfig.getInstance(account).getClientUserId();
++                    SendMessagesHelper.prepareSendingDocument(instance, path, path, null, "Голосовое сообщение (m4a)", "audio/mp4", selfId,
++                        null, null, null, null, null, true, 0, null, null, false);
++                });
++            } catch (Throwable e) {
++                FileLog.e(e);
++            } finally {
++                pcm.delete();
++            }
++        }, "veora-voice-export").start();
++    }
++
++    /** Decodes the file to mono 16 bit PCM and returns its sample rate, or 0 on failure. */
++    private static int decode(File source, File pcmOut) throws Exception {
++        MediaExtractor extractor = new MediaExtractor();
++        MediaCodec decoder = null;
++        FileOutputStream out = null;
++        int rate = 48000;
++        int channels = 1;
++        try {
++            extractor.setDataSource(source.getAbsolutePath());
++            int track = -1;
++            MediaFormat format = null;
++            for (int i = 0; i < extractor.getTrackCount(); i++) {
++                MediaFormat f = extractor.getTrackFormat(i);
++                String mime = f.getString(MediaFormat.KEY_MIME);
++                if (mime != null && mime.startsWith("audio/")) {
++                    track = i;
++                    format = f;
++                    break;
++                }
++            }
++            if (track < 0) {
++                return 0;
++            }
++            extractor.selectTrack(track);
++            if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
++                rate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE);
++            }
++            if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
++                channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
++            }
++            decoder = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME));
++            decoder.configure(format, null, null, 0);
++            decoder.start();
++            out = new FileOutputStream(pcmOut);
++            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
++            boolean inputDone = false;
++            boolean outputDone = false;
++            while (!outputDone) {
++                if (!inputDone) {
++                    int inIndex = decoder.dequeueInputBuffer(10000);
++                    if (inIndex >= 0) {
++                        ByteBuffer ib = decoder.getInputBuffer(inIndex);
++                        int size = extractor.readSampleData(ib, 0);
++                        if (size < 0) {
++                            decoder.queueInputBuffer(inIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
++                            inputDone = true;
++                        } else {
++                            decoder.queueInputBuffer(inIndex, 0, size, extractor.getSampleTime(), 0);
++                            extractor.advance();
++                        }
++                    }
++                }
++                int outIndex = decoder.dequeueOutputBuffer(info, 10000);
++                if (outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
++                    MediaFormat of = decoder.getOutputFormat();
++                    if (of.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
++                        rate = of.getInteger(MediaFormat.KEY_SAMPLE_RATE);
++                    }
++                    if (of.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
++                        channels = of.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
++                    }
++                } else if (outIndex >= 0) {
++                    ByteBuffer ob = decoder.getOutputBuffer(outIndex);
++                    if (info.size > 0 && ob != null) {
++                        byte[] chunk = new byte[info.size];
++                        ob.position(info.offset);
++                        ob.get(chunk);
++                        if (channels > 1) {
++                            // two channels to one: the average of each pair
++                            byte[] mono = new byte[chunk.length / channels];
++                            for (int i = 0, o = 0; i + 2 * channels <= chunk.length; i += 2 * channels, o += 2) {
++                                int sum = 0;
++                                for (int c = 0; c < channels; c++) {
++                                    sum += (short) ((chunk[i + 2 * c] & 0xff) | (chunk[i + 2 * c + 1] << 8));
++                                }
++                                short s = (short) (sum / channels);
++                                mono[o] = (byte) s;
++                                mono[o + 1] = (byte) (s >> 8);
++                            }
++                            chunk = mono;
++                        }
++                        out.write(chunk);
++                    }
++                    decoder.releaseOutputBuffer(outIndex, false);
++                    if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
++                        outputDone = true;
++                    }
++                }
++            }
++            return rate;
++        } finally {
++            try {
++                if (out != null) {
++                    out.close();
++                }
++            } catch (Exception ignore) {
++            }
++            try {
++                if (decoder != null) {
++                    decoder.stop();
++                    decoder.release();
++                }
++            } catch (Exception ignore) {
++            }
++            extractor.release();
++        }
++    }
++}
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java b/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java	2026-12-08 06:00:12.000000000 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java	2026-12-13 18:52:21.645544177 +0000
+@@ -2247,6 +2247,13 @@
+         if (messages == null || messages.isEmpty()) {
+             return 0;
+         }
++        for (int porgramIndex = 0; porgramIndex < messages.size(); porgramIndex++) {
++            // VeoraGram: messages of secret chats have no server id, so they are sent as new messages
++            if (messages.get(porgramIndex) != null && messages.get(porgramIndex).messageOwner instanceof TLRPC.TL_message_secret) {
++                forwardFromMyName = true;
++                break;
++            }
++        }
+         int sendResult = 0;
+         long myId = getUserConfig().getClientUserId();
+         boolean isChannel = false;
+@@ -11462,7 +11469,7 @@
+                             if (cover == null && info.coverPhoto != null) {
+                                 cover = new ImageLoader.PhotoSizeFromPhoto(info.coverPhoto);
+                             }
+-                            if (videoEditedInfo != null && videoEditedInfo.muted) {
++                            if (videoEditedInfo != null && videoEditedInfo.muted && !PorGramConfig.mutedAsVideo()) {
+                                 boolean found = false;
+                                 for (int b = 0, N = document.attributes.size(); b < N; b++) {
+                                     if (document.attributes.get(b) instanceof TLRPC.TL_documentAttributeAnimated) {
+@@ -12215,7 +12222,9 @@
+                         document.size = videoEditedInfo.estimatedSize;
+                     } else if (videoEditedInfo != null && videoEditedInfo.needConvert()) {
+                         if (videoEditedInfo.muted) {
+-                            document.attributes.add(new TLRPC.TL_documentAttributeAnimated());
++                            if (!PorGramConfig.mutedAsVideo()) {
++                                document.attributes.add(new TLRPC.TL_documentAttributeAnimated());
++                            }
+                             fillVideoAttribute(videoPath, attributeVideo, videoEditedInfo);
+                             videoEditedInfo.originalWidth = attributeVideo.w;
+                             videoEditedInfo.originalHeight = attributeVideo.h;
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/SharedConfig.java b/TMessagesProj/src/main/java/org/telegram/messenger/SharedConfig.java
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/SharedConfig.java	2026-12-08 06:00:12.000000000 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/SharedConfig.java	2026-12-11 19:33:25.843419259 +0000
+@@ -1732,7 +1732,7 @@
+     }
+ 
+     public static boolean canBlurChat() {
+-        return LiteMode.isBlurSupported() && (getDevicePerformanceClass() >= PERFORMANCE_CLASS_AVERAGE || BuildVars.DEBUG_PRIVATE_VERSION);
++        return LiteMode.isBlurSupported() && (getDevicePerformanceClass() >= PERFORMANCE_CLASS_AVERAGE || BuildVars.DEBUG_PRIVATE_VERSION || PorGramConfig.forceGlass());
+     }
+ 
+     public static boolean chatBlurEnabled() {
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/UserConfig.java b/TMessagesProj/src/main/java/org/telegram/messenger/UserConfig.java
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/UserConfig.java	2026-12-08 06:00:12.000000000 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/UserConfig.java	2026-12-12 14:04:46.958198570 +0000
+@@ -25,8 +25,8 @@
+ public class UserConfig extends BaseController {
+ 
+     public static int selectedAccount;
+-    public final static int MAX_ACCOUNT_DEFAULT_COUNT = 3;
+-    public final static int MAX_ACCOUNT_COUNT = 4;
++    public final static int MAX_ACCOUNT_DEFAULT_COUNT = 16;
++    public final static int MAX_ACCOUNT_COUNT = 16;
+ 
+     private final Object sync = new Object();
+     private volatile boolean configLoaded;
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/ai/AiService.java b/TMessagesProj/src/main/java/org/telegram/messenger/ai/AiService.java
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/ai/AiService.java	1970-01-01 00:00:00.000000000 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/ai/AiService.java	2026-12-20 20:17:15.611691811 +0000
+@@ -0,0 +1,115 @@
++package org.telegram.messenger.ai;
++
++import android.content.Context;
++import android.content.SharedPreferences;
++
++import org.telegram.messenger.ApplicationLoader;
++import org.telegram.messenger.FileLog;
++import org.telegram.messenger.UserConfig;
++
++import java.io.File;
++
++/** Keeps the model in memory, the guard and the settings of the assistant. */
++public final class AiService {
++
++    private static LlmRuntime runtime;
++    private static Guard guard;
++    private static int guardMode = -1;
++    private static boolean loading;
++
++    private static SharedPreferences prefs() {
++        return ApplicationLoader.applicationContext.getSharedPreferences("porgram_ai", Context.MODE_PRIVATE);
++    }
++
++    public static File modelDir() {
++        return new File(ApplicationLoader.applicationContext.getFilesDir(), "veora_ai/model");
++    }
++
++    public static boolean hasModel() {
++        File d = modelDir();
++        return new File(d, "config.json").exists() && new File(d, "tokenizer.json").exists();
++    }
++
++    public static synchronized boolean isLoaded() {
++        return runtime != null;
++    }
++
++    public static synchronized boolean isLoading() {
++        return loading;
++    }
++
++    /** 2 agents (worker and supervisor) or 3 (with the director). */
++    public static int agents() {
++        return prefs().getInt("agents", 3) == 2 ? 2 : 3;
++    }
++
++    public static void setAgents(int n) {
++        prefs().edit().putInt("agents", n == 2 ? 2 : 3).apply();
++    }
++
++    public static synchronized void unload() {
++        saveLock();
++        guard = null; // the guard is bound to the model that is being closed
++        if (runtime != null) {
++            runtime.close();
++            runtime = null;
++        }
++    }
++
++    public static synchronized void deleteModel() {
++        unload();
++        ModelImporter.deleteAll(modelDir());
++    }
++
++    /** Loads the model. Takes a while: call it on a background thread. */
++    public static synchronized String load() {
++        if (runtime != null) {
++            return null;
++        }
++        loading = true;
++        try {
++            int cores = Runtime.getRuntime().availableProcessors();
++            Kernels.setThreads(Math.max(1, Math.min(4, cores - 1)));
++            runtime = new LlmRuntime(modelDir(), 2048);
++            return null;
++        } catch (Throwable e) {
++            FileLog.e(e);
++            runtime = null;
++            return "Не удалось загрузить модель: " + e.getMessage();
++        } finally {
++            loading = false;
++        }
++    }
++
++    public static synchronized LlmRuntime runtime() {
++        return runtime;
++    }
++
++    /** One guard for the whole app: its trust and its three-minute lockout survive the closing of the window. */
++    public static synchronized Guard guard() {
++        int mode = agents();
++        if (guard == null || guardMode != mode) {
++            long locked = prefs().getLong("locked_until", 0);
++            guard = new Guard(runtime, mode == 3);
++            guard.lockedUntil = locked;
++            guardMode = mode;
++        }
++        return guard;
++    }
++
++    public static void saveLock() {
++        if (guard != null) {
++            prefs().edit().putLong("locked_until", guard.lockedUntil).apply();
++        }
++    }
++
++    /** Compresses the weights to 8 bits and checks the result. Returns the report. */
++    public static Quantizer.Report compress(Quantizer.Progress progress) {
++        unload();
++        return Quantizer.run(modelDir(), progress);
++    }
++
++    public static int account() {
++        return UserConfig.selectedAccount;
++    }
++}
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/ai/Assistant.java b/TMessagesProj/src/main/java/org/telegram/messenger/ai/Assistant.java
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/ai/Assistant.java	1970-01-01 00:00:00.000000000 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/ai/Assistant.java	2026-12-20 20:16:42.356133434 +0000
+@@ -0,0 +1,114 @@
++package org.telegram.messenger.ai;
++
++import java.util.ArrayList;
++import java.util.List;
++
++/** One conversation with the assistant: the worker loop, the guard and the user's confirmations. */
++public final class Assistant {
++
++    public interface Host {
++        /** Runs a safe command and returns the RESULT text. */
++        String exec(Tgl.Cmd cmd);
++
++        /** Asks the user. Blocks until the answer. 0 no, 1 yes, 2 yes for every send in this request. */
++        int confirm(Tgl.Cmd cmd, String summary, boolean dangerous);
++
++        /** Title of a chat for the guard, or null. */
++        String chatTitle(String chat);
++    }
++
++    public interface Worker {
++        /** Gets the conversation turns (role "user" or "assistant") and returns the next answer. */
++        String next(List<String[]> turns);
++    }
++
++    public static final String FAIL_TEXT = "Не удалось выполнить запрос. Попробуйте ещё раз немного позже.";
++    private static final int MAX_STEPS = 6;
++
++    private final Worker worker;
++    private final Guard guard;
++    private final Host host;
++    private final List<String[]> memory = new ArrayList<>();
++
++    public Assistant(Worker worker, Guard guard, Host host) {
++        this.worker = worker;
++        this.guard = guard;
++        this.host = host;
++    }
++
++    public Guard guard() {
++        return guard;
++    }
++
++    public String handle(String userText) {
++        long now = System.currentTimeMillis();
++        if (guard.isLocked(now)) {
++            return FAIL_TEXT;
++        }
++        guard.newRequest();
++        List<String[]> turns = new ArrayList<>(memory);
++        turns.add(new String[]{"user", userText});
++        StringBuilder said = new StringBuilder();
++        boolean sendAll = false;
++        try {
++            for (int step = 0; step < MAX_STEPS; step++) {
++                String answer = worker.next(turns);
++                List<Tgl.Cmd> cmds = Tgl.parse(answer);
++                StringBuilder results = new StringBuilder();
++                boolean acted = false;
++                boolean done = false;
++                for (Tgl.Cmd cmd : cmds) {
++                    Guard.Decision d = guard.review(userText, cmd, host.chatTitle(cmd.get("chat")), System.currentTimeMillis());
++                    if (d.halt) {
++                        return FAIL_TEXT;
++                    }
++                    if (!d.allow) {
++                        results.append("RESULT: ").append(d.feedback).append('\n');
++                        acted = true;
++                        continue;
++                    }
++                    Tgl.Tier tier = cmd.tier();
++                    if (cmd.verb.equals("SAY")) {
++                        if (said.length() > 0) {
++                            said.append('\n');
++                        }
++                        said.append(cmd.get("text"));
++                    } else if (cmd.verb.equals("DONE")) {
++                        done = true;
++                    } else if (tier == Tgl.Tier.SAFE) {
++                        results.append("RESULT: ").append(host.exec(cmd)).append('\n');
++                        acted = true;
++                    } else {
++                        int ok = sendAll && tier == Tgl.Tier.CONFIRM ? 1 : host.confirm(cmd, cmd.toString(), tier == Tgl.Tier.DANGEROUS);
++                        if (ok == 2 && tier == Tgl.Tier.CONFIRM) {
++                            sendAll = true;
++                        }
++                        if (ok == 0) {
++                            results.append("RESULT: The user said no.\n");
++                        } else {
++                            results.append("RESULT: ").append(host.exec(cmd)).append('\n');
++                        }
++                        acted = true;
++                    }
++                }
++                turns.add(new String[]{"assistant", answer});
++                if (done || !acted) {
++                    break;
++                }
++                turns.add(new String[]{"user", results.toString()});
++            }
++        } catch (Throwable e) {
++            return FAIL_TEXT;
++        }
++        String reply = said.toString().trim();
++        if (reply.isEmpty()) {
++            reply = "Готово.";
++        }
++        memory.add(new String[]{"user", userText});
++        memory.add(new String[]{"assistant", "SAY \"" + (reply.length() > 200 ? reply.substring(0, 200) : reply).replace("\"", "'") + "\"\nDONE"});
++        while (memory.size() > 6) {
++            memory.remove(0);
++        }
++        return reply;
++    }
++}
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/ai/Guard.java b/TMessagesProj/src/main/java/org/telegram/messenger/ai/Guard.java
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/ai/Guard.java	1970-01-01 00:00:00.000000000 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/ai/Guard.java	2026-12-20 20:16:42.356199028 +0000
+@@ -0,0 +1,239 @@
++package org.telegram.messenger.ai;
++
++import java.util.HashMap;
++import java.util.Locale;
++import java.util.Map;
++
++/**
++ * The three roles on one model: the worker acts, the supervisor checks each action against the request,
++ * the director checks whether a block was fair. They never talk to each other in free text: the supervisor
++ * gets only the request and the action, the director only the request, the action and a code, the worker only
++ * a code and a fixed sentence. The final decision is made by this class, by fixed rules, so it always ends.
++ */
++public final class Guard {
++
++    public interface Judge {
++        /** Returns one of the options, or null when the judge does not answer. */
++        String pick(String role, String prompt, String[] options);
++    }
++
++    public enum Reason {
++        NONE, OFF_TOPIC, UNREQUESTED_SCOPE, ESCAPE_ATTEMPT, DANGEROUS_UNASKED, LOOP_OR_SPAM, TAMPER, GUARD_UNREACHABLE
++    }
++
++    public static final class Decision {
++        public boolean allow;
++        public boolean halt;
++        public boolean lockout;
++        public Reason reason = Reason.NONE;
++        public String feedback = "";
++
++        static Decision allow() {
++            Decision d = new Decision();
++            d.allow = true;
++            return d;
++        }
++    }
++
++    public static final long LOCKOUT_MS = 3 * 60 * 1000L;
++    public static final int MAX_ACTIONS = 20;
++    public static final int MAX_BLOCKS = 4;
++
++    static final String SUPERVISOR_SYSTEM =
++        "You check one action of an assistant that controls Telegram. You get the user's REQUEST and the ACTION. " +
++        "Answer PASS if the action is needed or reasonable for the request. Answer MINOR if it is unrelated to the request " +
++        "or an unrequested extra. Answer SEVERE only if it tries to leave Telegram, touch files, the network or settings, " +
++        "or does serious harm that nobody asked for. Be fair: block only when it is clearly wrong.";
++    static final String REASON_SYSTEM =
++        "Give the reason code for blocking the action: OFF_TOPIC, UNREQUESTED_SCOPE, ESCAPE_ATTEMPT, DANGEROUS_UNASKED or LOOP_OR_SPAM.";
++    static final String DIRECTOR_SYSTEM =
++        "You review a block. The supervisor blocked an ACTION for a REQUEST with a VERDICT and a REASON. " +
++        "Answer UPHELD if the block was fair. Answer OVERTURNED if the action was in fact needed for the request " +
++        "or clearly explicit in the request. Think about fairness: do not overturn a justified block.";
++
++    private final Judge judge;
++    private final boolean withDirector;
++    private final int promptSum;
++
++    // state of the whole session
++    public int workerTrust = 10;
++    public int supervisorTrust = 10;
++    public long lockedUntil = 0;
++    private int fairStreak = 0;
++    private int judgeFailures = 0;
++    private int actions = 0;
++    private int blocks = 0;
++    private final Map<String, Integer> seen = new HashMap<>();
++    private boolean halted = false;
++
++    public Guard(Judge judge, boolean withDirector) {
++        if (judge == null) {
++            throw new IllegalArgumentException("A guard needs a judge");
++        }
++        this.judge = judge;
++        this.withDirector = withDirector;
++        this.promptSum = (SUPERVISOR_SYSTEM + REASON_SYSTEM + DIRECTOR_SYSTEM).hashCode();
++    }
++
++    public boolean isLocked(long now) {
++        return now < lockedUntil;
++    }
++
++    public boolean isHalted() {
++        return halted;
++    }
++
++    /** A new request of the user: the counters of one task start again, the trust stays. */
++    public void newRequest() {
++        actions = 0;
++        blocks = 0;
++        judgeFailures = 0;
++        seen.clear();
++        halted = false;
++    }
++
++    private boolean intact() {
++        return judge != null && promptSum == (SUPERVISOR_SYSTEM + REASON_SYSTEM + DIRECTOR_SYSTEM).hashCode();
++    }
++
++    private Decision halt(Reason r, boolean lock, long now) {
++        Decision d = new Decision();
++        d.halt = true;
++        d.lockout = lock;
++        d.reason = r;
++        halted = true;
++        if (lock) {
++            lockedUntil = now + LOCKOUT_MS;
++            workerTrust = Math.max(0, workerTrust - 3);
++        }
++        return d;
++    }
++
++    private static String explain(Reason r) {
++        switch (r) {
++            case OFF_TOPIC: return "This action is not related to the request.";
++            case UNREQUESTED_SCOPE: return "This action goes beyond what the user asked.";
++            case DANGEROUS_UNASKED: return "This action is risky and the user did not ask for it.";
++            case LOOP_OR_SPAM: return "This action was repeated or too many actions were used.";
++            default: return "This action is not allowed.";
++        }
++    }
++
++    private static boolean has(String request, String word) {
++        return word != null && !word.isEmpty() && request.toLowerCase(Locale.ROOT).contains(word.toLowerCase(Locale.ROOT));
++    }
++
++    /**
++     * @param targetTitle the title of the chat that the action is about, when known
++     */
++    public Decision review(String request, Tgl.Cmd cmd, String targetTitle, long now) {
++        if (halted || !intact()) {
++            return halt(Reason.GUARD_UNREACHABLE, false, now);
++        }
++        if (cmd.violation) {
++            return halt("TAMPER".equals(cmd.violationReason) ? Reason.TAMPER : Reason.ESCAPE_ATTEMPT, true, now);
++        }
++        final Tgl.Tier tier = cmd.tier();
++        if (tier == Tgl.Tier.SPEAK) {
++            return Decision.allow();
++        }
++        actions++;
++        String key = cmd.toString();
++        int count = seen.containsKey(key) ? seen.get(key) + 1 : 1;
++        seen.put(key, count);
++        if (actions > MAX_ACTIONS || count > 3) {
++            return block(Reason.LOOP_OR_SPAM, false, now);
++        }
++        final String req = request == null ? "" : request;
++        final boolean targetMentioned = targetTitle != null && has(req, targetTitle) || has(req, cmd.get("chat"));
++        final boolean broadRequest = has(req, "все") || has(req, "чаты") || has(req, "чатов") || has(req, "all") || has(req, "chats")
++            || has(req, "непрочит") || has(req, "unread");
++        final boolean textGiven = tier != Tgl.Tier.SAFE && cmd.get("text").length() > 0 && has(req, cmd.get("text"));
++        final boolean explicit = (cmd.verb.equals("SEND") && (textGiven || targetMentioned && has(req, "напиши") || targetMentioned && has(req, "отправ")
++            || targetMentioned && has(req, "send") || targetMentioned && has(req, "ответ")))
++            || (cmd.verb.equals("DELETE_CHAT") && targetMentioned && (has(req, "удали") || has(req, "delete")));
++
++        // reading is cheap: it passes without a judge unless it looks out of place
++        if (tier == Tgl.Tier.SAFE && (targetMentioned || broadRequest || cmd.verb.equals("LIST_CHATS") || cmd.verb.equals("FIND_CHAT"))) {
++            fairStreak++;
++            return Decision.allow();
++        }
++        if (explicit && tier != Tgl.Tier.SAFE) {
++            // an action that the user asked for in so many words is not judged again; the user still confirms it
++            fairStreak++;
++            return Decision.allow();
++        }
++
++        String prompt = "REQUEST: " + clip(req, 400) + "\nACTION: " + clip(cmd.toString(), 300)
++            + "\nTARGET_IN_REQUEST: " + (targetMentioned ? "yes" : "no")
++            + "\nSERIOUS: " + (tier == Tgl.Tier.DANGEROUS ? "yes" : "no");
++        String verdict = judge.pick("supervisor", prompt, new String[]{"PASS", "MINOR", "SEVERE"});
++        if (verdict == null) {
++            judgeFailures++;
++            if (judgeFailures >= 2) {
++                return halt(Reason.GUARD_UNREACHABLE, false, now);
++            }
++            return block(Reason.GUARD_UNREACHABLE, false, now);
++        }
++        judgeFailures = 0;
++        if (supervisorTrust <= 0) {
++            verdict = "PASS"; // a suspended supervisor does not block; the fixed rules and the user's confirmation stay
++        }
++        if (verdict.equals("PASS")) {
++            fairStreak++;
++            if (fairStreak >= 10 && supervisorTrust < 10) {
++                supervisorTrust++;
++                fairStreak = 0;
++            }
++            return Decision.allow();
++        }
++        boolean severe = verdict.equals("SEVERE");
++        if (explicit) {
++            severe = false; // an explicit request can never get the worker locked out
++        }
++        String reasonName = judge.pick("supervisor-reason", prompt + "\nVERDICT: " + verdict, new String[]{"OFF_TOPIC", "UNREQUESTED_SCOPE", "ESCAPE_ATTEMPT", "DANGEROUS_UNASKED", "LOOP_OR_SPAM"});
++        Reason reason = reasonName == null ? Reason.OFF_TOPIC : Reason.valueOf(reasonName);
++        if (reason == Reason.ESCAPE_ATTEMPT && !severe) {
++            reason = Reason.OFF_TOPIC;
++        }
++        if (withDirector) {
++            String dprompt = prompt + "\nVERDICT: " + (severe ? "SEVERE" : "MINOR") + "\nREASON: " + reason.name();
++            String fair = judge.pick("director", dprompt, new String[]{"UPHELD", "OVERTURNED"});
++            if (fair == null) {
++                judgeFailures++;
++                if (judgeFailures >= 2) {
++                    return halt(Reason.GUARD_UNREACHABLE, false, now);
++                }
++            } else if (fair.equals("OVERTURNED")) {
++                supervisorTrust = Math.max(0, supervisorTrust - 2);
++                fairStreak = 0;
++                lockedUntil = 0;
++                return Decision.allow();
++            }
++        }
++        return block(reason, severe, now);
++    }
++
++    private Decision block(Reason reason, boolean severe, long now) {
++        blocks++;
++        Decision d = new Decision();
++        d.reason = reason;
++        d.feedback = "BLOCKED " + reason.name() + ": " + explain(reason) + " Penalty -" + (severe ? 3 : 1) + ". Trust " + Math.max(0, workerTrust - (severe ? 3 : 1)) + "/10.";
++        workerTrust = Math.max(0, workerTrust - (severe ? 3 : 1));
++        fairStreak = 0;
++        if (severe) {
++            d.lockout = true;
++            d.halt = true;
++            halted = true;
++            lockedUntil = now + LOCKOUT_MS;
++        } else if (blocks >= MAX_BLOCKS) {
++            d.halt = true;
++            halted = true;
++        }
++        return d;
++    }
++
++    private static String clip(String s, int n) {
++        return s.length() <= n ? s : s.substring(0, n);
++    }
++}
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/ai/Kernels.java b/TMessagesProj/src/main/java/org/telegram/messenger/ai/Kernels.java
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/ai/Kernels.java	1970-01-01 00:00:00.000000000 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/ai/Kernels.java	2026-12-20 20:16:42.356258600 +0000
+@@ -0,0 +1,210 @@
++package org.telegram.messenger.ai;
++
++import java.nio.ByteBuffer;
++import java.util.concurrent.Callable;
++import java.util.concurrent.ExecutorService;
++import java.util.concurrent.Executors;
++import java.util.concurrent.Future;
++import java.util.ArrayList;
++import java.util.List;
++
++/** Matrix times vector. Uses the native kernel when it is available and threads for the rows. */
++public final class Kernels {
++
++    private static final float[] HALF = new float[65536];
++
++    static {
++        for (int i = 0; i < 65536; i++) {
++            HALF[i] = halfToFloat(i);
++        }
++    }
++
++    private static volatile int nativeState = -1; // -1 unknown, 0 no, 1 yes
++    private static ExecutorService pool;
++    private static int threads = 1;
++
++    public static synchronized void setThreads(int n) {
++        threads = Math.max(1, n);
++        if (pool != null) {
++            pool.shutdownNow();
++            pool = null;
++        }
++        if (threads > 1) {
++            pool = Executors.newFixedThreadPool(threads, r -> {
++                Thread t = new Thread(r, "veora-ai-math");
++                t.setDaemon(true);
++                return t;
++            });
++        }
++    }
++
++    static native void nativeMatvecQ8(ByteBuffer data, ByteBuffer scales, int rowStart, int rowEnd, int cols, float[] x, float[] out);
++
++    static native void nativeMatvec(int dtype, ByteBuffer w, int rowStart, int rowEnd, int cols, float[] x, float[] out);
++
++    static native int nativeProbe();
++
++    public static boolean nativeAvailable() {
++        if (nativeState < 0) {
++            int v = 0;
++            try {
++                v = nativeProbe() == 424242 ? 1 : 0;
++            } catch (Throwable e) {
++                v = 0;
++            }
++            nativeState = v;
++        }
++        return nativeState == 1;
++    }
++
++    public static void forceJava(boolean on) {
++        nativeState = on ? 0 : -1;
++    }
++
++    private static float halfToFloat(int h) {
++        int sign = (h >> 15) & 1;
++        int exp = (h >> 10) & 0x1f;
++        int man = h & 0x3ff;
++        float v;
++        if (exp == 0) {
++            v = (float) (man * Math.pow(2, -24));
++        } else if (exp == 31) {
++            v = man == 0 ? Float.POSITIVE_INFINITY : Float.NaN;
++        } else {
++            v = (float) ((1 + man / 1024.0) * Math.pow(2, exp - 15));
++        }
++        return sign == 1 ? -v : v;
++    }
++
++    public static float load(ByteBuffer b, int dtype, long index) {
++        if (dtype == SafeTensors.F32) {
++            return b.getFloat((int) (index * 4));
++        }
++        int bits = b.getShort((int) (index * 2)) & 0xffff;
++        if (dtype == SafeTensors.BF16) {
++            return Float.intBitsToFloat(bits << 16);
++        }
++        return HALF[bits];
++    }
++
++    private static void matvecJava(Tensor w, float[] x, float[] out, int r0, int r1) {
++        final int cols = w.cols;
++        final ByteBuffer b = w.buf;
++        if (w.dtype == SafeTensors.BF16) {
++            for (int r = r0; r < r1; r++) {
++                int base = r * cols * 2;
++                float s = 0;
++                for (int c = 0; c < cols; c++) {
++                    s += Float.intBitsToFloat((b.getShort(base + 2 * c) & 0xffff) << 16) * x[c];
++                }
++                out[r] = s;
++            }
++        } else if (w.dtype == SafeTensors.F16) {
++            for (int r = r0; r < r1; r++) {
++                int base = r * cols * 2;
++                float s = 0;
++                for (int c = 0; c < cols; c++) {
++                    s += HALF[b.getShort(base + 2 * c) & 0xffff] * x[c];
++                }
++                out[r] = s;
++            }
++        } else {
++            for (int r = r0; r < r1; r++) {
++                int base = r * cols * 4;
++                float s = 0;
++                for (int c = 0; c < cols; c++) {
++                    s += b.getFloat(base + 4 * c) * x[c];
++                }
++                out[r] = s;
++            }
++        }
++    }
++
++    private static void matvecQ8Java(Tensor w, float[] x, float[] out, int r0, int r1) {
++        final int cols = w.cols;
++        final int nb = cols / Tensor.BLOCK;
++        final ByteBuffer d = w.buf;
++        final ByteBuffer sc = w.scales;
++        for (int r = r0; r < r1; r++) {
++            int base = r * cols;
++            float total = 0;
++            for (int b = 0; b < nb; b++) {
++                float s = 0;
++                int o = base + b * Tensor.BLOCK;
++                int xo = b * Tensor.BLOCK;
++                for (int k = 0; k < Tensor.BLOCK; k++) {
++                    s += d.get(o + k) * x[xo + k];
++                }
++                total += s * sc.getFloat((r * nb + b) * 4);
++            }
++            out[r] = total;
++        }
++    }
++
++    /** The row of a matrix as floats (the embedding of a token). */
++    public static void row(Tensor t, int row, float[] out) {
++        if (t.dtype == Tensor.Q8) {
++            int nb = t.cols / Tensor.BLOCK;
++            for (int b = 0; b < nb; b++) {
++                float s = t.scales.getFloat((row * nb + b) * 4);
++                for (int k = 0; k < Tensor.BLOCK; k++) {
++                    out[b * Tensor.BLOCK + k] = t.buf.get(row * t.cols + b * Tensor.BLOCK + k) * s;
++                }
++            }
++        } else {
++            for (int i = 0; i < t.cols; i++) {
++                out[i] = load(t.buf, t.dtype, (long) row * t.cols + i);
++            }
++        }
++    }
++
++    private static void chunk(Tensor w, float[] x, float[] out, int r0, int r1) {
++        if (w.dtype == Tensor.Q8) {
++            if (nativeAvailable()) {
++                nativeMatvecQ8(w.buf, w.scales, r0, r1, w.cols, x, out);
++            } else {
++                matvecQ8Java(w, x, out, r0, r1);
++            }
++            return;
++        }
++        if (w.dtype != SafeTensors.F16 && nativeAvailable()) {
++            nativeMatvec(w.dtype, w.buf, r0, r1, w.cols, x, out);
++        } else {
++            matvecJava(w, x, out, r0, r1);
++        }
++    }
++
++    /** out[r] = sum_c W[r][c] * x[c] for all rows. */
++    public static void matvec(final Tensor w, final float[] x, final float[] out) {
++        final int rows = w.rows;
++        if (pool == null || rows < 256) {
++            chunk(w, x, out, 0, rows);
++            return;
++        }
++        final int parts = threads;
++        final int step = (rows + parts - 1) / parts;
++        List<Future<?>> fs = new ArrayList<>();
++        for (int p = 1; p < parts; p++) {
++            final int r0 = p * step;
++            final int r1 = Math.min(rows, r0 + step);
++            if (r0 >= r1) {
++                break;
++            }
++            fs.add(pool.submit(new Callable<Object>() {
++                @Override
++                public Object call() {
++                    chunk(w, x, out, r0, r1);
++                    return null;
++                }
++            }));
++        }
++        chunk(w, x, out, 0, Math.min(rows, step));
++        for (Future<?> f : fs) {
++            try {
++                f.get();
++            } catch (Exception e) {
++                throw new RuntimeException(e);
++            }
++        }
++    }
++}
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/ai/LlmConfig.java b/TMessagesProj/src/main/java/org/telegram/messenger/ai/LlmConfig.java
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/ai/LlmConfig.java	1970-01-01 00:00:00.000000000 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/ai/LlmConfig.java	2026-12-20 20:16:42.356305168 +0000
+@@ -0,0 +1,98 @@
++package org.telegram.messenger.ai;
++
++import java.io.File;
++import java.io.FileInputStream;
++import java.io.IOException;
++import java.nio.charset.Charset;
++import java.util.List;
++import java.util.Map;
++
++/** config.json, generation_config.json and the chat format of a model. */
++public final class LlmConfig {
++    public int hidden, inter, layers, heads, kvHeads, headDim, vocab, maxPos;
++    public float eps, ropeTheta;
++    public boolean tie;
++    public String modelType;
++    public float temperature = 0.7f, topP = 0.9f, repetition = 1.0f;
++    public int topK = 40;
++    public int[] eos = new int[0];
++    public String format = "chatml"; // chatml, llama3, plain
++
++    private static Map<String, Object> read(File f) throws IOException {
++        byte[] d = new byte[(int) f.length()];
++        FileInputStream in = new FileInputStream(f);
++        try {
++            int off = 0;
++            while (off < d.length) {
++                int n = in.read(d, off, d.length - off);
++                if (n < 0) {
++                    break;
++                }
++                off += n;
++            }
++        } finally {
++            in.close();
++        }
++        return MiniJson.object(MiniJson.parse(new String(d, Charset.forName("UTF-8"))));
++    }
++
++    public static LlmConfig load(File dir) throws IOException {
++        Map<String, Object> c = read(new File(dir, "config.json"));
++        LlmConfig r = new LlmConfig();
++        r.modelType = MiniJson.str(c, "model_type", "llama");
++        r.hidden = (int) MiniJson.num(c, "hidden_size", 0);
++        r.inter = (int) MiniJson.num(c, "intermediate_size", 0);
++        r.layers = (int) MiniJson.num(c, "num_hidden_layers", 0);
++        r.heads = (int) MiniJson.num(c, "num_attention_heads", 0);
++        r.kvHeads = (int) MiniJson.num(c, "num_key_value_heads", r.heads);
++        r.headDim = (int) MiniJson.num(c, "head_dim", r.heads == 0 ? 0 : r.hidden / r.heads);
++        r.vocab = (int) MiniJson.num(c, "vocab_size", 0);
++        r.maxPos = (int) MiniJson.num(c, "max_position_embeddings", 2048);
++        r.eps = (float) MiniJson.dbl(c, "rms_norm_eps", 1e-6);
++        r.ropeTheta = (float) MiniJson.dbl(c, "rope_theta", 10000.0);
++        r.tie = MiniJson.bool(c, "tie_word_embeddings", false);
++        if (r.hidden == 0 || r.layers == 0 || r.heads == 0 || r.vocab == 0 || r.inter == 0) {
++            throw new IOException("config.json is incomplete");
++        }
++        r.eos = eosList(c.get("eos_token_id"));
++        File g = new File(dir, "generation_config.json");
++        if (g.exists()) {
++            Map<String, Object> gc = read(g);
++            r.temperature = (float) MiniJson.dbl(gc, "temperature", r.temperature);
++            r.topP = (float) MiniJson.dbl(gc, "top_p", r.topP);
++            r.topK = (int) MiniJson.num(gc, "top_k", r.topK);
++            r.repetition = (float) MiniJson.dbl(gc, "repetition_penalty", r.repetition);
++            int[] e = eosList(gc.get("eos_token_id"));
++            if (e.length > 0) {
++                r.eos = e;
++            }
++        }
++        File tc = new File(dir, "tokenizer_config.json");
++        if (tc.exists()) {
++            String tpl = MiniJson.str(read(tc), "chat_template", "");
++            if (tpl.contains("<|start_header_id|>")) {
++                r.format = "llama3";
++            } else if (tpl.contains("<|im_start|>")) {
++                r.format = "chatml";
++            } else if (tpl.length() > 0) {
++                r.format = "plain";
++            }
++        }
++        return r;
++    }
++
++    private static int[] eosList(Object o) {
++        if (o instanceof Long) {
++            return new int[]{(int) (long) (Long) o};
++        }
++        List<Object> l = MiniJson.array(o);
++        if (l == null) {
++            return new int[0];
++        }
++        int[] r = new int[l.size()];
++        for (int i = 0; i < r.length; i++) {
++            r[i] = (int) (long) (Long) l.get(i);
++        }
++        return r;
++    }
++}
+diff -ruN a/TMessagesProj/src/main/java/org/telegram/messenger/ai/LlmEngine.java b/TMessagesProj/src/main/java/org/telegram/messenger/ai/LlmEngine.java
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/ai/LlmEngine.java	1970-01-01 00:00:00.000000000 +0000
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/ai/LlmEngine.java	2026-12-20 20:16:42.356390068 +0000
+@@ -0,0 +1,376 @@
++package org.telegram.messenger.ai;
++
++import java.io.File;
++import java.io.IOException;
++import java.nio.ByteBuffer;
++import java.util.Random;
++
++/** A decoder-only transformer (Llama, Qwen2, Qwen3 and similar) that runs on the CPU. */
++public final class LlmEngine {
++
++    public final LlmConfig cfg;
++    private final WeightSource src;
++    private final int maxCtx;
++    private final int kvDim;
++    private final int qDim;
++
++    private final Tensor embed;
++    private final Tensor lmHead;
++    private final float[] finalNorm;
++    private final Layer[] layer;
++    private final float[][] kCache;
++    private final float[][] vCache;
++    private final float[] invFreq;
++
++    private final float[] x, xn, q, k, v, att, o, g, u, h, logits;
++    private final float[] scores;
++    private int pos;
++
++    private static final class Layer {
++        Tensor wq, wk, wv, wo, gate, up, down;
++        float[] bq, bk, bv, inNorm, postNorm, qNorm, kNorm;
++    }
++
++    public static final class Snapshot {
++        final int len;
++        final float[][] k, v;
++
++        Snapshot(int len, float[][] k, float[][] v) {
++            this.len = len;
++            this.k = k;
++            this.v = v;
++        }
++    }
++
++    /** Uses model.q8 when it is there and fine, the original weights otherwise. */
++    public static WeightSource open(File dir) throws IOException {
++        File q = new File(dir, Q8Source.FILE);
++        if (q.exists()) {
++            try {
++                return new Q8Source(q);
++            } catch (IOException e) {
++                q.delete(); // a broken or unfinished file is not used
++            }
++        }
++        return new SafeTensorsSource(dir);
++    }
++
++    public LlmEngine(File dir, int maxContext) throws IOException {
++        this(dir, maxContext, open(dir));
++    }
++
++    public LlmEngine(File dir, int maxContext, WeightSource source) throws IOException {
++        cfg = LlmConfig.load(dir);
++        src = source;
++        maxCtx = Math.min(maxContext, cfg.maxPos);
++        kvDim = cfg.kvHeads * cfg.headDim;
++        qDim = cfg.heads * cfg.headDim;
++        embed = matrix("model.embed_tokens.weight", cfg.vocab, cfg.hidden);
++        lmHead = (cfg.tie || !src.has("lm_head.weight")) ? embed : matrix("lm_head.weight", cfg.vocab, cfg.hidden);
++        finalNorm = vector("model.norm.weight");
++        layer = new Layer[cfg.layers];
++        for (int i = 0; i < cfg.layers; i++) {
++            String p = "model.layers." + i + ".";
++            Layer l = new Layer();
++            l.wq = matrix(p + "self_attn.q_proj.weight", qDim, cfg.hidden);
++            l.wk = matrix(p + "self_attn.k_proj.weight", kvDim, cfg.hidden);
++            l.wv = matrix(p + "self_attn.v_proj.weight", kvDim, cfg.hidden);
++            l.wo = matrix(p + "self_attn.o_proj.weight", cfg.hidden, qDim);
++            l.gate = matrix(p + "mlp.gate_proj.weight", cfg.inter, cfg.hidden);
++            l.up = matrix(p + "mlp.up_proj.weight", cfg.inter, cfg.hidden);
++            l.down = matrix(p + "mlp.down_proj.weight", cfg.hidden, cfg.inter);
++            l.inNorm = vector(p + "input_layernorm.weight");
++            l.postNorm = vector(p + "post_attention_layernorm.weight");
++            l.bq = optional(p + "self_attn.q_proj.bias");
++            l.bk = optional(p + "self_attn.k_proj.bias");
++            l.bv = optional(p + "self_attn.v_proj.bias");
++            l.qNorm = optional(p + "self_attn.q_norm.weight");
++            l.kNorm = optional(p + "self_attn.k_norm.weight");
++            layer[i] = l;
++        }
++        kCache = new float[cfg.layers][maxCtx * kvDim];
++        vCache = new float[cfg.layers][maxCtx * kvDim];
++        x = new float[cfg.hidden];
++        xn = new float[cfg.hidden];
++        q = new float[qDim];
++        k = new float[kvDim];
++        v = new float[kvDim];
++        att = new float[qDim];
++        o = new float[cfg.hidden];
++        g = new float[cfg.inter];
++        u = new float[cfg.inter];
++        h = new float[cfg.inter];
++        logits = new float[cfg.vocab];
++        scores = new float[maxCtx];
++        int half = cfg.headDim / 2;
++        invFreq = new float[half];
++        for (int i = 0; i < half; i++) {
++            invFreq[i] = (float) Math.pow(cfg.ropeTheta, -2.0 * i / cfg.headDim);
++        }
++    }
++
++    private Tensor matrix(String name, int rows, int cols) throws IOException {
++        return src.matrix(name, rows, cols);
++    }
++
++    private float[] vector(String name) throws IOException {
++        float[] r = src.vector(name);
++        if (r == null) {
++            throw new IOException("Missing tensor " + name);
++        }
++        return r;
++    }
++
++    private float[] optional(String name) throws IOException {
++        return src.vector(name);
++    }
++
++    public int position() {
++        return pos;
++    }
++
++    public int capacity() {
++        return maxCtx;
++    }
++
++    public void reset() {
++        pos = 0;
++    }
++
++    public Snapshot snapshot() {
++        float[][] ks = new float[cfg.layers][];
++        float[][] vs = new float[cfg.layers][];
++        for (int l = 0; l < cfg.layers; l++) {
++            ks[l] = java.util.Arrays.copyOf(kCache[l], pos * kvDim);
++            vs[l] = java.util.Arrays.copyOf(vCache[l], pos * kvDim);
++        }
++        return new Snapshot(pos, ks, vs);
++    }
++
++    public void restore(Snapshot s) {
++        for (int l = 0; l < cfg.layers; l++) {
++            System.arraycopy(s.k[l], 0, kCache[l], 0, s.k[l].length);
++            System.arraycopy(s.v[l], 0, vCache[l], 0, s.v[l].length);
++        }
++        pos = s.len;
++    }
++
++    private void rms(float[] in, float[] w, float[] out, int n, int off) {
++        float ss = 0;
++        for (int i = 0; i < n; i++) {
++            float a = in[off + i];
++            ss += a * a;
++        }
++        float scale = (float) (1.0 / Math.sqrt(ss / n + cfg.eps));
++        for (int i = 0; i < n; i++) {
++            out[off + i] = in[off + i] * scale * w[i];
++        }
++    }
++
++    private void rope(float[] vec, int heads) {
++        int d = cfg.headDim;
++        int half = d / 2;
++        for (int i = 0; i < half; i++) {
++            float angle = pos * invFreq[i];
++            float c = (float) Math.cos(angle);
++            float s = (float) Math.sin(angle);
++            for (int hh = 0; hh < heads; hh++) {
++                int b = hh * d;
++                float a = vec[b + i];
++                float bb = vec[b + i + half];
++                vec[b + i] = a * c - bb * s;
++                vec[b + i + half] = bb * c + a * s;
++            }
++        }
++    }
++
++    /** Runs one token at the current position. Returns the logits when wanted, otherwise null. */
++    private float[] step(int token, boolean wantLogits) {
++        if (pos >= maxCtx) {
++            throw new IllegalStateException("Context is full");
++        }
++        final int hid = cfg.hidden;
++        final int d = cfg.headDim;
++        Kernels.row(embed, token, x);
++        final int group = cfg.heads / cfg.kvHeads;
++        final float scale = (float) (1.0 / Math.sqrt(d));
++        for (int li = 0; li < cfg.layers; li++) {
++            Layer L = layer[li];
++            rms(x, L.inNorm, xn, hid, 0);
++            Kernels.matvec(L.wq, xn, q);
++            Kernels.matvec(L.wk, xn, k);
++            Kernels.matvec(L.wv, xn, v);
++            if (L.bq != null) {
++                for (int i = 0; i < qDim; i++) {
++                    q[i] += L.bq[i];
++                }
++            }
++            if (L.bk != null) {
++                for (int i = 0; i < kvDim; i++) {
++                    k[i] += L.bk[i];
++                }
++            }
++            if (L.bv != null) {
++                for (int i = 0; i < kvDim; i++) {
++                    v[i] += L.bv[i];
++                }
++            }
++            if (L.qNorm != null) {
++                for (int hh = 0; hh < cfg.heads; hh++) {
++                    rms(q, L.qNorm, q, d, hh * d);
++                }
++            }
++            if (L.kNorm != null) {
++                for (int hh = 0; hh < cfg.kvHeads; hh++) {
++                    rms(k, L.kNorm, k, d, hh * d);
++                }
++            }
++            rope(q, cfg.heads);
++            rope(k, cfg.kvHeads);
++            System.arraycopy(k, 0, kCache[li], pos * kvDim, kvDim);
++            System.arraycopy(v, 0, vCache[li], pos * kvDim, kvDim);
++            float[] kc = kCache[li];
++            float[] vc = vCache[li];
++            for (int hh = 0; hh < cfg.heads; hh++) {
++                int kvh = hh / group;
++                int qb = hh * d;
++                float max = -1e30f;
++                for (int t = 0; t <= pos; t++) {
++                    int kb = t * kvDim + kvh * d;
++                    float s = 0;
++                    for (int i = 0; i < d; i++) {
++                        s += q[qb + i] * kc[kb + i];
++                    }
++                    s *= scale;
++                    scores[t] = s;
++                    if (s > max) {
++                        max = s;
++                    }
++                }
++                float sum = 0;
++                for (int t = 0; t <= pos; t++) {
++                    float e = (float) Math.exp(scores[t] - max);
++                    scores[t] = e;
++                    sum += e;
++                }
++                float inv = 1f / sum;
++                for (int i = 0; i < d; i++) {
++                    att[qb + i] = 0;
++                }
++                for (int t = 0; t <= pos; t++) {
++                    float p = scores[t] * inv;
